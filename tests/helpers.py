@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from biliwatch.core import BiliError
-from biliwatch.scheduler import Scheduler
+from bingpopo.core import BiliError
+from bingpopo.scheduler import Scheduler
 
 
 def _cid(bvid, page):

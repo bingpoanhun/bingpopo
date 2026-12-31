@@ -3,7 +3,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from biliwatch import notify
+from bingpopo import notify
 
 
 def _row(**kw):
@@ -26,7 +26,7 @@ def test_build_payload_shape():
     assert payload["count"] == 3
     assert payload["completed"] == 2 and payload["deleted"] == 1
     assert payload["timestamp"] == "2026-12-31 13:00:00"
-    assert payload["source"] == "bili-watch"
+    assert payload["source"] == "bingpopo"
     events = [i["event"] for i in payload["items"]]
     assert events == ["completed", "completed", "deleted"]
     first = payload["items"][0]
@@ -76,7 +76,7 @@ def test_send_posts_json_to_local_server():
         got = srv.received[0]
         assert got["path"] == "/hook"
         assert "application/json" in got["content_type"]
-        assert got["user_agent"].startswith("bili-watch/")
+        assert got["user_agent"].startswith("bingpopo/")
         assert got["json"] == payload
     finally:
         srv.shutdown()

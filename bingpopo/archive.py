@@ -3,7 +3,7 @@
 目录约定（默认模板）::
 
     <下载根>/<watch 名>/
-    ├── 索引.md                                  # 每次有变化后自动重写；`bili-watch index [--all]` 可重建（默认跳过停用 watch）
+    ├── 索引.md                                  # 每次有变化后自动重写；`bingpopo index [--all]` 可重建（默认跳过停用 watch）
     └── <YYYY-MM>/
         └── <YYYY-MM-DD> <标题> [<bvid>]/        # 一期视频一个文件夹
             ├── <标题>.mp4                       # 单P

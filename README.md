@@ -1,16 +1,30 @@
-# bili-watch
+# 冰魄魄（bingpopo）
 
-B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
+> B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
+>
+> 作者 [冰魄暗魂](https://space.bilibili.com/2662258) · [GitHub @bingpoanhun](https://github.com/bingpoanhun) · [仓库源码](https://github.com/bingpoanhun/bingpopo)
 
 你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。下载按「一期一个文件夹」的归档布局落盘，每期带 `info.json` 元数据快照，每个追更项根目录自动维护一份 `索引.md`。
 
-> 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bili-watch 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。v1 只有 CLI，无 GUI。
+> 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bingpopo 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。v1 只有 CLI，无 GUI。
+
+---
+
+## 作者与链接
+
+| 项目 | 地址 |
+|---|---|
+| 作者 | 冰魄暗魂（冰魄） |
+| B 站主页 | https://space.bilibili.com/2662258 |
+| GitHub 主页 | https://github.com/bingpoanhun |
+| 源码仓库 | https://github.com/bingpoanhun/bingpopo |
+| 问题反馈 | https://github.com/bingpoanhun/bingpopo/issues |
 
 ---
 
 ## 与 Bili23-Downloader 的区别
 
-| | Bili23-Downloader | bili-watch |
+| | Bili23-Downloader | bingpopo |
 |---|---|---|
 | 使用方式 | 手动贴链接、解析、下载 | 添加 UP 主 / 收藏夹，定时轮询、自动入队 |
 | 核心场景 | 我想下载某个视频 | 追更 + 归档（收藏夹被删也留有账本与文件） |
@@ -32,41 +46,41 @@ B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
   - 收藏夹：翻页拉全量；新条目入队；本轮完整拉取成功时，账本里已有但列表里消失的条目标 `deleted`（文件保留）。
 - **下载**：DASH 最高可用画质（可配 qn / 编码）→ 视频+音频多线程分块下载（断点续传）→ ffmpeg 无损封装 mp4/mkv → 弹幕 XML、字幕 SRT、封面原图；默认同时下 2 个条目。
 - **归档布局**：`<downloads>/<watch名>/<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/`；单P 文件名 `{title}.mp4`；多P 默认 `P{NN} {part}.mp4`，若分P名是 B 站自动生成的乱名（空、与标题相同、纯数字、`video_xxx`、UUID/32位hex、≥16位含数字的随机串）则只用 `P{NN}.mp4`；每期目录写 `info.json`。
-- **索引**：每个 watch 根目录一份 `索引.md`（日期 | 标题 | BV | 状态），每次 `once`/`run` 有变化自动重写；`bili-watch index [--watch N] [--all]` 可手动重建（默认跳过停用的 watch，`--all` 包含停用项，`--watch N` 指定项无论是否停用都建）；`deleted` 条目单列「已消失（本地留底）」区块。
+- **索引**：每个 watch 根目录一份 `索引.md`（日期 | 标题 | BV | 状态），每次 `once`/`run` 有变化自动重写；`bingpopo index [--watch N] [--all]` 可手动重建（默认跳过停用的 watch，`--all` 包含停用项，`--watch N` 指定项无论是否停用都建）；`deleted` 条目单列「已消失（本地留底）」区块。
 - **账本**：SQLite（`watches` / `items`），状态 `pending → downloading → done / failed / deleted`，失败下一轮重试，最多 3 次。
 - **命名模板**：`{title}` `{part}` `{p}` `{bvid}` `{up}` `{watch}` `{date}` `{year}` `{month}` `{day}` `{cid}`（支持 `{p:02d}` 这类格式规范）。
 - **通知**：配置 `notify.webhook_url` 后，每轮有新完成 / 新 deleted 时 POST 一次汇总 JSON；不配置不发。
-- **登录**：`bili-watch login` 终端扫码（附 PNG），Cookie 保存到数据目录；不登录也能追公开内容（收藏夹需要登录）。
-- **日志**：`<data-dir>/logs/bili-watch.log`（滚动）+ 控制台（stderr）。
+- **登录**：`bingpopo login` 终端扫码（附 PNG），Cookie 保存到数据目录；不登录也能追公开内容（收藏夹需要登录）。
+- **日志**：`<data-dir>/logs/bingpopo.log`（滚动）+ 控制台（stderr）。
 
 ---
 
 ## 安装
 
-要求：Python ≥ 3.10；ffmpeg（在 `PATH` 中，或用环境变量 `BILI_WATCH_FFMPEG` 指定可执行文件）。**运行时零第三方依赖**（纯标准库）。
+要求：Python ≥ 3.10；ffmpeg（在 `PATH` 中，或用环境变量 `BINGPOPO_FFMPEG` 指定可执行文件）。**运行时零第三方依赖**（纯标准库）。
 
 ```bash
 pip install .                # 或开发模式：pip install -e ".[dev]"
-bili-watch --version
+bingpopo --version
 ```
 
-Windows 上如果没有 ffmpeg：下载 ffmpeg 解压后把 `ffmpeg.exe` 所在目录加入 PATH，或 `set BILI_WATCH_FFMPEG=D:\tools\ffmpeg\bin\ffmpeg.exe`。
+Windows 上如果没有 ffmpeg：下载 ffmpeg 解压后把 `ffmpeg.exe` 所在目录加入 PATH，或 `set BINGPOPO_FFMPEG=D:\tools\ffmpeg\bin\ffmpeg.exe`。
 
 ---
 
 ## 快速开始
 
 ```bash
-bili-watch login                                   # 扫码登录（可选；收藏夹必需）
-bili-watch status                                  # 登录是否有效、追更项与账本统计
-bili-watch add https://space.bilibili.com/2        # 追一个 UP 主：当前投稿记为已见，之后有新才下
-bili-watch add "https://space.bilibili.com/12345/favlist?fid=67890"   # 追一个收藏夹
-bili-watch add https://space.bilibili.com/2 --backfill   # 例外：把当前可见内容全部补下
-bili-watch list
-bili-watch once                                    # 扫一轮并下载新条目
-bili-watch run --interval 1200                     # 常驻：每 20 分钟一轮，Ctrl-C 退出
-bili-watch index                                   # 手动重建启用 watch 的 索引.md（--all 包含停用项）
-bili-watch remove 1                                # 移除追更项（账本删除，文件保留）
+bingpopo login                                   # 扫码登录（可选；收藏夹必需）
+bingpopo status                                  # 登录是否有效、追更项与账本统计
+bingpopo add https://space.bilibili.com/2        # 追一个 UP 主：当前投稿记为已见，之后有新才下
+bingpopo add "https://space.bilibili.com/12345/favlist?fid=67890"   # 追一个收藏夹
+bingpopo add https://space.bilibili.com/2 --backfill   # 例外：把当前可见内容全部补下
+bingpopo list
+bingpopo once                                    # 扫一轮并下载新条目
+bingpopo run --interval 1200                     # 常驻：每 20 分钟一轮，Ctrl-C 退出
+bingpopo index                                   # 手动重建启用 watch 的 索引.md（--all 包含停用项）
+bingpopo remove 1                                # 移除追更项（账本删除，文件保留）
 ```
 
 ### 默认只追新（基线）
@@ -81,8 +95,8 @@ bili-watch remove 1                                # 移除追更项（账本删
 想连当前可见内容一起补下（把历史全入队）用：
 
 ```bash
-bili-watch add <链接> --backfill                   # 不记基线；下一轮 once 把当前可见条目全部入队
-bili-watch once --scan-only                        # 只扫描入账，不下载；可先观察会入队什么
+bingpopo add <链接> --backfill                   # 不记基线；下一轮 once 把当前可见条目全部入队
+bingpopo once --scan-only                        # 只扫描入账，不下载；可先观察会入队什么
 ```
 
 `add` 默认会联网获取 UP 名 / 收藏夹名作为追更名（同时用作下载子目录名）；`--name 名字` 可自定义；`--no-fetch` 完全离线（不解析名称、不抓初始列表，基线待首次轮询建立，名称用 `--name` 或默认 `UP_<mid>` / `收藏夹_<media_id>`）。
@@ -101,7 +115,7 @@ bili-watch once --scan-only                        # 只扫描入账，不下载
 | `run [--interval S] [--scan-only]` | 常驻循环；首次立即扫一轮；Ctrl-C / Ctrl-Break 干净退出（退出码 0） |
 | `config` | 显示数据目录与当前生效配置 |
 
-全局选项：`--data-dir DIR`（放在子命令前后均可），或环境变量 `BILI_WATCH_DATA_DIR`。
+全局选项：`--data-dir DIR`（放在子命令前后均可），或环境变量 `BINGPOPO_DATA_DIR`。
 
 ---
 
@@ -109,9 +123,9 @@ bili-watch once --scan-only                        # 只扫描入账，不下载
 
 默认位置：
 
-- Windows：`%LOCALAPPDATA%\bili-watch\`
-- macOS：`~/Library/Application Support/bili-watch/`
-- 其它：`$XDG_DATA_HOME/bili-watch` 或 `~/.local/share/bili-watch/`
+- Windows：`%LOCALAPPDATA%\bingpopo\`
+- macOS：`~/Library/Application Support/bingpopo/`
+- 其它：`$XDG_DATA_HOME/bingpopo` 或 `~/.local/share/bingpopo/`
 
 结构：
 
@@ -122,7 +136,7 @@ bili-watch once --scan-only                        # 只扫描入账，不下载
 ├── state.db        SQLite 账本（watches / items）
 ├── downloads/      下载根目录（默认布局见下）
 └── logs/
-    └── bili-watch.log   DEBUG 级滚动日志（2MB × 3）；控制台只显示 INFO 以上
+    └── bingpopo.log   DEBUG 级滚动日志（2MB × 3）；控制台只显示 INFO 以上
 ```
 
 ### 归档布局（默认下载结构）
@@ -191,7 +205,7 @@ downloads/
 
 - 状态：`已下`（done）/ `待下`（pending、downloading）/ `失败`（failed）/ `已消失`（deleted，单独区块）。
 - 正常条目按日期倒序；多P条目每P一行，标题后附 `· P{NN}`，分P名正常时再附 ` {part}`（乱名不显示）。
-- 每次 `once` / `run` 里账本有变化（新入队、完成、失败、deleted、中断恢复）就重写对应 watch 的索引；`bili-watch index [--watch N] [--all]` 可随时手动重建：
+- 每次 `once` / `run` 里账本有变化（新入队、完成、失败、deleted、中断恢复）就重写对应 watch 的索引；`bingpopo index [--watch N] [--all]` 可随时手动重建：
   - 默认只重建**启用**（enabled=1）的 watch，**跳过停用的 watch**（其索引文件保持原样）；
   - `--all` 强制包含停用的 watch；
   - `--watch N` 只重建指定 ID，无论它是否停用。
@@ -364,7 +378,7 @@ pending ──> downloading ──> done
     }
   ],
   "timestamp": "2026-12-31 12:00:05",
-  "source": "bili-watch"
+  "source": "bingpopo"
 }
 ```
 
@@ -391,7 +405,7 @@ pip install -e ".[dev]"
 pytest                      # 168 个测试，全部 mock，不联网
 ```
 
-- 源码：`biliwatch/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别与基线、`scheduler.py` 轮询/下载调度、`archive.py` 归档布局（`info.json` / `索引.md` / 分P乱名判定）、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
+- 源码：`bingpopo/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别与基线、`scheduler.py` 轮询/下载调度、`archive.py` 归档布局（`info.json` / `索引.md` / 分P乱名判定）、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
 - 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、默认/待建立基线、收藏夹 deleted 标记、未拉全不误标、重试上限、归档布局与模板、分P乱名判定与文件名回退、`info.json`、`索引.md` 生成/按需重写/`index` 默认跳过停用项、下载流水线、webhook（本地 HTTP 服务）、CLI 参数与各命令。
 
 ---
@@ -404,4 +418,4 @@ pytest                      # 168 个测试，全部 mock，不联网
 
 部分设计灵感来自 [Bili23-Downloader](https://github.com/ScottSloan/Bili23-Downloader)（GPL-3.0）；本项目为独立实现，未复用其代码，故以 MIT 许可发布。
 
-[MIT License](LICENSE) © 2026 冰魄
+[MIT License](LICENSE) © 2026 冰魄（冰魄暗魂）· https://space.bilibili.com/2662258

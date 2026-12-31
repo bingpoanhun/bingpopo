@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from biliwatch.archive import (
+from bingpopo.archive import (
     build_index_markdown,
     downloads_root,
     is_meaningful_part_name,
@@ -13,7 +13,7 @@ from biliwatch.archive import (
     write_index,
     write_info,
 )
-from biliwatch.core import fmt_template
+from bingpopo.core import fmt_template
 
 
 def _d(ts):

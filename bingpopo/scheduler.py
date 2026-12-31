@@ -352,7 +352,7 @@ class Scheduler:
                     return
                 self._process_item(item, res, lock, abort)
 
-        threads = [threading.Thread(target=worker, name="bili-watch-dl-%d" % i, daemon=True)
+        threads = [threading.Thread(target=worker, name="bingpopo-dl-%d" % i, daemon=True)
                    for i in range(concurrency)]
         for t in threads:
             t.start()

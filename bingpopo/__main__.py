@@ -1,4 +1,4 @@
-"""允许 ``python -m biliwatch``。"""
+"""允许 ``python -m bingpopo``。"""
 import sys
 
 from .cli import main

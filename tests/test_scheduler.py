@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from biliwatch.core import BiliClient, BiliError, LoginRequired, RateLimited
-from biliwatch.scheduler import Scheduler
+from bingpopo.core import BiliClient, BiliError, LoginRequired, RateLimited
+from bingpopo.scheduler import Scheduler
 from helpers import FakeClient, FakeDownloader, build_scheduler, items_by_bvid
 
 
@@ -784,7 +784,7 @@ def test_fav_pending_baseline_incomplete_stays_pending(store, cfg, data_dir):
 
 
 def test_index_written_only_when_round_changes_something(store, cfg, data_dir, monkeypatch):
-    from biliwatch import archive
+    from bingpopo import archive
 
     calls = []
     orig = archive.write_index

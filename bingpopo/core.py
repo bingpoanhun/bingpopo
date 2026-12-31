@@ -158,8 +158,8 @@ _PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::([^{}]*))?\}")
 
 
 def find_ffmpeg():
-    """定位 ffmpeg：环境变量 BILI_WATCH_FFMPEG 优先，其次 PATH。"""
-    env = os.environ.get("BILI_WATCH_FFMPEG")
+    """定位 ffmpeg：环境变量 BINGPOPO_FFMPEG 优先，其次 PATH。"""
+    env = os.environ.get("BINGPOPO_FFMPEG")
     if env and os.path.isfile(env):
         return env
     return shutil.which("ffmpeg")
@@ -852,7 +852,7 @@ class BiliClient:
         """ffmpeg 无损封装。返回 (ok, msg)。"""
         ff = find_ffmpeg()
         if not ff:
-            return False, "找不到 ffmpeg（请安装并加入 PATH，或设置 BILI_WATCH_FFMPEG）"
+            return False, "找不到 ffmpeg（请安装并加入 PATH，或设置 BINGPOPO_FFMPEG）"
         cmd = [ff, "-y"]
         idx = 0
         v_idx = a_idx = None

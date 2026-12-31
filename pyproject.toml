@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bili-watch"
-version = "1.1.1"
-description = "B 站 UP 主 / 收藏夹追更归档器：无人值守地跟踪更新、自动下载、收藏夹被删留底"
+name = "bingpopo"
+version = "1.0.0"
+description = "冰魄魄（bingpopo）— B 站 UP 主 / 收藏夹追更归档器：无人值守地跟踪更新、自动下载、收藏夹被删留底"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -24,11 +24,18 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 
+[project.urls]
+Homepage = "https://github.com/bingpoanhun/bingpopo"
+Source = "https://github.com/bingpoanhun/bingpopo"
+Issues = "https://github.com/bingpoanhun/bingpopo/issues"
+"B站主页" = "https://space.bilibili.com/2662258"
+"GitHub 主页" = "https://github.com/bingpoanhun"
+
 [project.scripts]
-bili-watch = "biliwatch.cli:main"
+bingpopo = "bingpopo.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["biliwatch*"]
+include = ["bingpopo*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

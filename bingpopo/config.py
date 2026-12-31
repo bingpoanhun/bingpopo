@@ -1,12 +1,12 @@
 """配置与数据目录。
 
-数据目录默认为系统用户数据目录下的 ``bili-watch``：
+数据目录默认为系统用户数据目录下的 ``bingpopo``：
 
-* Windows: ``%LOCALAPPDATA%\\bili-watch``
-* macOS:   ``~/Library/Application Support/bili-watch``
-* 其它:    ``$XDG_DATA_HOME/bili-watch`` 或 ``~/.local/share/bili-watch``
+* Windows: ``%LOCALAPPDATA%\\bingpopo``
+* macOS:   ``~/Library/Application Support/bingpopo``
+* 其它:    ``$XDG_DATA_HOME/bingpopo`` 或 ``~/.local/share/bingpopo``
 
-可用 ``--data-dir`` 或环境变量 ``BILI_WATCH_DATA_DIR`` 覆盖。
+可用 ``--data-dir`` 或环境变量 ``BINGPOPO_DATA_DIR`` 覆盖。
 目录内包含 ``config.json``、``cookies.json``、``state.db``、``downloads/``、``logs/``。
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ import os
 import sys
 from pathlib import Path
 
-APP_DIRNAME = "bili-watch"
+APP_DIRNAME = "bingpopo"
 
 DEFAULT_CONFIG = {
     "download": {
@@ -99,10 +99,10 @@ def default_data_dir() -> Path:
 
 
 def resolve_data_dir(cli_value=None) -> Path:
-    """定位数据目录：--data-dir > BILI_WATCH_DATA_DIR > 系统默认。"""
+    """定位数据目录：--data-dir > BINGPOPO_DATA_DIR > 系统默认。"""
     if cli_value:
         return Path(os.path.abspath(os.path.expanduser(cli_value)))
-    env = os.environ.get("BILI_WATCH_DATA_DIR")
+    env = os.environ.get("BINGPOPO_DATA_DIR")
     if env:
         return Path(os.path.abspath(os.path.expanduser(env)))
     return default_data_dir()

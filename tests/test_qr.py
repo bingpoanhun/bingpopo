@@ -2,7 +2,7 @@ import pytest
 
 
 def test_make_matrix_and_render_terminal():
-    from biliwatch import qr
+    from bingpopo import qr
 
     m = qr.make_matrix("https://account.bilibili.com/h5/account-h5/auth/scan-web?x=1234567890")
     n = len(m)
@@ -22,7 +22,7 @@ def test_make_matrix_and_render_terminal():
 
 
 def test_make_matrix_deterministic_and_png(tmp_path):
-    from biliwatch import qr
+    from bingpopo import qr
 
     m1 = qr.make_matrix("hello")
     m2 = qr.make_matrix(b"hello")

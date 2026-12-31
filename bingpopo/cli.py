@@ -1,4 +1,4 @@
-"""命令行入口：``bili-watch <命令>``。"""
+"""命令行入口：``bingpopo <命令>``。"""
 from __future__ import annotations
 
 import argparse
@@ -26,7 +26,7 @@ from .watchlist import (
     resolve_watch_name,
 )
 
-log = logging.getLogger("biliwatch.cli")
+log = logging.getLogger("bingpopo.cli")
 
 
 # --------------------------------------------------------------------------
@@ -44,8 +44,8 @@ def _relax_console_encoding():
 
 
 def setup_logging(paths, console_level=logging.INFO):
-    """日志同时写 <data-dir>/logs/bili-watch.log（DEBUG，滚动）与控制台（stderr，INFO）。"""
-    logger = logging.getLogger("biliwatch")
+    """日志同时写 <data-dir>/logs/bingpopo.log（DEBUG，滚动）与控制台（stderr，INFO）。"""
+    logger = logging.getLogger("bingpopo")
     logger.setLevel(logging.DEBUG)
     for h in list(logger.handlers):
         logger.removeHandler(h)
@@ -58,7 +58,7 @@ def setup_logging(paths, console_level=logging.INFO):
     try:
         paths.logs.mkdir(parents=True, exist_ok=True)
         fh = logging.handlers.RotatingFileHandler(
-            str(paths.logs / "bili-watch.log"), maxBytes=2 * 1024 * 1024,
+            str(paths.logs / "bingpopo.log"), maxBytes=2 * 1024 * 1024,
             backupCount=3, encoding="utf-8")
         fh.setLevel(logging.DEBUG)
         fh.setFormatter(fmt)
@@ -144,7 +144,7 @@ def cmd_login(args, paths: Paths, cfg, store: Store) -> int:
             time.sleep(2)
         else:
             print("等待超时，重新获取二维码…")
-    print("登录未完成，请重新运行 `bili-watch login`。")
+    print("登录未完成，请重新运行 `bingpopo login`。")
     return 1
 
 
@@ -208,7 +208,7 @@ def cmd_status(args, paths: Paths, cfg, store: Store) -> int:
     elif logged_in:
         print("登录状态：已登录 · %s（mid=%s%s）" % (uname, mid, "，大会员" if vip else ""))
     elif cookie_exists:
-        print("登录状态：未登录或 Cookie 已失效（请重新运行 bili-watch login）")
+        print("登录状态：未登录或 Cookie 已失效（请重新运行 bingpopo login）")
     else:
         print("登录状态：未登录（仅公开内容可用；收藏夹与高清画质需要登录）")
 
@@ -228,7 +228,7 @@ def cmd_status(args, paths: Paths, cfg, store: Store) -> int:
             line += "  最近错误：%s" % w["last_error"]
         print(line)
     if not watches:
-        print("  （空）用 `bili-watch add <链接>` 添加")
+        print("  （空）用 `bingpopo add <链接>` 添加")
     if counts:
         print("条目统计：" + "  ".join("%s=%d" % (k, counts[k]) for k in sorted(counts)))
     else:
@@ -295,7 +295,7 @@ def cmd_add(args, paths: Paths, cfg, store: Store) -> int:
 
     target_text = "%s %s" % ("space" if kind == "up" else "fav", target)
     if baseline_state == "backfill":
-        print("已添加 #%d [%s] %s（目标 %s）；--backfill：下一轮 `bili-watch once` 会把当前可见条目全部入队下载。"
+        print("已添加 #%d [%s] %s（目标 %s）；--backfill：下一轮 `bingpopo once` 会把当前可见条目全部入队下载。"
               % (wid, KIND_TEXT[kind], name, target_text))
     elif baseline_state == "ok":
         print("已添加 #%d [%s] %s（目标 %s）；已把当前可见条目记为已见，之后的新投稿 / 新收藏才会入队下载。"
@@ -349,7 +349,7 @@ def cmd_list(args, paths: Paths, cfg, store: Store) -> int:
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0
     if not watches:
-        print("追更列表为空。用 `bili-watch add <空间或收藏夹链接>` 添加。")
+        print("追更列表为空。用 `bingpopo add <空间或收藏夹链接>` 添加。")
         return 0
     headers = ["ID", "类型", "名称", "目标", "启用", "条目（done/deleted）", "添加时间"]
     rows = []
@@ -497,15 +497,16 @@ def build_parser() -> argparse.ArgumentParser:
     data_parent = argparse.ArgumentParser(add_help=False)
     data_parent.add_argument(
         "--data-dir", default=argparse.SUPPRESS, metavar="DIR",
-        help="数据目录（默认 %%LOCALAPPDATA%%\\bili-watch，可用 BILI_WATCH_DATA_DIR 覆盖）")
+        help="数据目录（默认 %%LOCALAPPDATA%%\\bingpopo，可用 BINGPOPO_DATA_DIR 覆盖）")
 
     parser = argparse.ArgumentParser(
-        prog="bili-watch",
-        description="B 站 UP 主 / 收藏夹追更归档器：无人值守地跟踪更新、自动下载、被删留底。",
+        prog="bingpopo",
+        description="冰魄魄 — B 站 UP 主 / 收藏夹追更归档器：无人值守地跟踪更新、自动下载、被删留底。",
+        epilog="作者 冰魄暗魂 · B站 space.bilibili.com/2662258 · GitHub github.com/bingpoanhun",
     )
     parser.add_argument(
         "--data-dir", default=None, metavar="DIR",
-        help="数据目录（默认 %%LOCALAPPDATA%%\\bili-watch，可用 BILI_WATCH_DATA_DIR 覆盖）")
+        help="数据目录（默认 %%LOCALAPPDATA%%\\bingpopo，可用 BINGPOPO_DATA_DIR 覆盖）")
     parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
     sub = parser.add_subparsers(dest="command", metavar="<命令>")
 

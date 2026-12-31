@@ -1,6 +1,6 @@
 import pytest
 
-from biliwatch.store import DuplicateWatch, Store
+from bingpopo.store import DuplicateWatch, Store
 
 
 def _watch(store, kind="up", target="1", name="测试UP", baseline=""):

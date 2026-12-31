@@ -8,7 +8,7 @@ import urllib.request
 
 from . import __version__
 
-USER_AGENT = "bili-watch/%s" % __version__
+USER_AGENT = "bingpopo/%s" % __version__
 
 
 def _entry(row: dict, event: str) -> dict:
@@ -38,7 +38,7 @@ def build_payload(completed, deleted, now=None) -> dict:
         "deleted": len(deleted or []),
         "items": items,
         "timestamp": now or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "source": "bili-watch",
+        "source": "bingpopo",
     }
 
 

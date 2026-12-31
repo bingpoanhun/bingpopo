@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from biliwatch import cli
-from biliwatch.store import Store
+from bingpopo import cli
+from bingpopo.store import Store
 from helpers import FakeClient
 
 
@@ -70,11 +70,11 @@ def test_help_and_version(capsys):
     index_help = capsys.readouterr().out
     assert "--all" in index_help and "--watch" in index_help and "停用" in index_help
     code, out, _ = run(capsys)  # 无子命令 → 打印帮助
-    assert code == 0 and "usage: bili-watch" in out
+    assert code == 0 and "usage: bingpopo" in out
     with pytest.raises(SystemExit) as ei:
         cli.main(["--version"])
     assert ei.value.code == 0
-    assert "bili-watch 1.1.1" in capsys.readouterr().out
+    assert "bingpopo 1.0.0" in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------
@@ -221,7 +221,7 @@ def test_add_backfill_enqueues_current_visible_items(monkeypatch, capsys, data_d
 
 
 def test_add_baseline_failure_falls_back_to_pending_baseline(monkeypatch, capsys, data_dir):
-    from biliwatch.core import BiliError
+    from bingpopo.core import BiliError
 
     class BadClient(FakeClient):
         def __init__(self):
@@ -327,7 +327,7 @@ def test_once_with_no_watches(capsys, data_dir):
     assert code == 0
     assert "追更项：0 个（成功扫描 0）" in out
     assert "新入队：0" in out
-    assert (data_dir / "logs" / "bili-watch.log").is_file()
+    assert (data_dir / "logs" / "bingpopo.log").is_file()
 
 
 def test_once_scan_only_and_dedup_on_second_run(monkeypatch, capsys, data_dir):
@@ -376,7 +376,7 @@ def test_once_no_new_items_does_not_try_download(monkeypatch, capsys, data_dir):
 
 
 def test_once_reports_poll_error_with_exit_code_1(monkeypatch, capsys, data_dir):
-    from biliwatch.core import BiliError
+    from bingpopo.core import BiliError
 
     client = _fake_client()
     client.raise_space = BiliError("模拟接口错误")
@@ -618,7 +618,7 @@ def test_config_command(capsys, data_dir):
 
 def test_data_dir_from_environment(monkeypatch, capsys, tmp_path):
     env_dir = tmp_path / "envdata"
-    monkeypatch.setenv("BILI_WATCH_DATA_DIR", str(env_dir))
+    monkeypatch.setenv("BINGPOPO_DATA_DIR", str(env_dir))
     code, out, _ = run(capsys, "status", "--offline")
     assert code == 0
     assert "数据目录：%s" % env_dir in out
@@ -629,7 +629,7 @@ def test_data_dir_from_environment(monkeypatch, capsys, tmp_path):
 def test_cli_data_dir_overrides_environment(monkeypatch, capsys, tmp_path):
     env_dir = tmp_path / "envdata"
     cli_dir = tmp_path / "clidata"
-    monkeypatch.setenv("BILI_WATCH_DATA_DIR", str(env_dir))
+    monkeypatch.setenv("BINGPOPO_DATA_DIR", str(env_dir))
     code, out, _ = run(capsys, "--data-dir", str(cli_dir), "status", "--offline")
     assert code == 0
     assert "数据目录：%s" % cli_dir in out

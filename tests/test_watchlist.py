@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from biliwatch.watchlist import (
+from bingpopo.watchlist import (
     WatchError,
     capture_baseline,
     classify_url,
