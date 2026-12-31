@@ -497,6 +497,37 @@ def test_output_path_custom_template_and_safety(store, cfg, data_dir):
     assert p5 == data_dir / "downloads" / "测试UP" / "标题.mp4"
 
 
+def test_output_path_multipart_junk_part_name_falls_back_to_pnn(store, cfg, data_dir):
+    wid = store.add_watch("up", "1", "测试UP")
+    watch = store.get_watch(wid)
+    sched = Scheduler(store, cfg, client=FakeClient(), data_dir=data_dir)
+    folder = _archive_dir(data_dir, "测试UP", "帮不帮？", "BV1ujNV6qEXg", 1700000000)
+
+    junk_parts = [
+        "video_9d999842-78bb-4f2d-b7aa-b68276372a35_mu0-1hc-6tx4k-7sk",
+        "9d999842-78bb-4f2d-b7aa-b68276372a35",
+        "9d99984278bb4f2db7aab68276372a35",
+        "a8f3k2m9x7q1w5e4r6t0",
+        "1",
+        "   ",
+        "帮不帮？",   # 与视频标题相同
+    ]
+    for i, part in enumerate(junk_parts, 1):
+        p = sched.output_path(watch, _item(title="帮不帮？", bvid="BV1ujNV6qEXg",
+                                           parts=10, page=i, part=part))
+        assert p == folder / ("P%02d.mp4" % i), part
+
+    # 正常自定义分P名仍保留 P{NN} {part}
+    p = sched.output_path(watch, _item(title="帮不帮？", bvid="BV1ujNV6qEXg",
+                                       parts=10, page=2, part="幕后花絮"))
+    assert p == folder / "P02 幕后花絮.mp4"
+    # 显式 filename 模板不受自动规则影响
+    cfg["download"]["filename"] = "P{p:02d}-{part}"
+    p2 = sched.output_path(watch, _item(title="帮不帮？", bvid="BV1ujNV6qEXg",
+                                        parts=10, page=2, part="幕后花絮"))
+    assert p2 == folder / "P02-幕后花絮.mp4"
+
+
 class StreamClient(FakeClient):
     """在 FakeClient 基础上补齐 get_streams / download_file / 附属文件。"""
 

@@ -536,7 +536,11 @@ class Scheduler:
         fname_tpl = str(cfg.get("filename") or "").strip()
         if not fname_tpl:
             if int(item.get("parts") or 1) > 1:
-                fname_tpl = "P{p:02d} {part}"
+                # 分P名是乱名（UUID / video_xxx / 纯数字 / 与标题相同 / 空）→ 只用 P{NN}
+                if archive.is_meaningful_part_name(item.get("part"), item.get("title")):
+                    fname_tpl = "P{p:02d} {part}"
+                else:
+                    fname_tpl = "P{p:02d}"
             else:
                 fname_tpl = "{title}"
         fname = fmt_template(fname_tpl, ctx)

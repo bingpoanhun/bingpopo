@@ -2,9 +2,12 @@
 import datetime
 import json
 
+import pytest
+
 from biliwatch.archive import (
     build_index_markdown,
     downloads_root,
+    is_meaningful_part_name,
     pubdate_text,
     watch_root,
     write_index,
@@ -122,6 +125,74 @@ def test_write_info_recovers_from_corrupt_existing_file(tmp_path):
     write_info(folder, video, page)
     doc = json.loads((folder / "info.json").read_text(encoding="utf-8"))
     assert doc["bvid"] == "BV3" and doc["cid"] == 9 and len(doc["pages"]) == 1
+
+
+# --------------------------------------------------------------------------
+# 分P名“乱名”判定
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("part,title,expected", [
+    # 正常自定义分P名 → 有意义
+    ("第二段", "某视频", True),
+    ("Part 2 幕后花絮", "某视频", True),
+    ("OP", "某视频", True),
+    ("ED", "", True),
+    ("P2", "某视频", True),
+    ("Behind The Scenes", "", True),
+    ("Episode2", "", True),
+    ("闲聊", "某视频", True),
+    ("结尾彩蛋（含标点）", "", True),
+    ("视频标题", "另一个标题", True),
+    # 与视频标题相同 → 无意义
+    ("同一个名字", "同一个名字", False),
+    ("  同一个名字 ", "同一个名字", False),
+    ("视频标题", "视频标题", False),
+    # 空 / 纯数字 → 无意义
+    ("", "某视频", False),
+    ("   ", "某视频", False),
+    (None, "某视频", False),
+    ("1", "", False),
+    ("002", "", False),
+    ("20240101", "", False),
+    # B 站自动生成的 video_xxx → 无意义
+    ("video_9d999842-78bb-4f2d-b7aa-b68276372a35_mu0-1hc-6tx4k-7sk", "帮不帮？", False),
+    ("video_9d999842-78bb-4f2d-b7aa-b68276372a35", "", False),
+    ("video_abc123", "", False),
+    ("VIDEO_12345", "", False),
+    ("video-1", "", False),
+    ("video_1", "", False),
+    # UUID / 32 位 hex → 无意义
+    ("9d999842-78bb-4f2d-b7aa-b68276372a35", "", False),
+    ("9D999842-78BB-4F2D-B7AA-B68276372A35", "", False),
+    ("{9d999842-78bb-4f2d-b7aa-b68276372a35}", "", False),
+    ("9d99984278bb4f2db7aab68276372a35", "", False),
+    # 长随机串（>=16 位、只含 token 字符、含数字）→ 无意义
+    ("a8f3k2m9x7q1w5e4r6t0", "", False),
+    ("Xy7aBcDeFgHiJkLmNoPqRsTuVw==", "", False),
+    ("abc123_-XYZ987_0123456789", "", False),
+    # 长但正常的英文（无数字 / 有空格）→ 有意义
+    ("BehindTheScenes", "", True),
+    ("Making Of The Final Episode", "", True),
+])
+def test_is_meaningful_part_name_samples(part, title, expected):
+    assert is_meaningful_part_name(part, title) is expected
+
+
+def test_build_index_hides_junk_part_names_but_keeps_normal_ones():
+    items = [
+        {"id": 1, "bvid": "BV_JUNK", "page": 1, "parts": 2, "title": "两P视频",
+         "part": "video_9d999842-78bb-4f2d-b7aa-b68276372a35_mu0-1hc-6tx4k-7sk",
+         "pubdate": 1700000000, "status": "done", "first_seen": "x"},
+        {"id": 2, "bvid": "BV_SAME", "page": 2, "parts": 2, "title": "两P视频",
+         "part": "两P视频", "pubdate": 1700000000, "status": "done", "first_seen": "x"},
+        {"id": 3, "bvid": "BV_NORMAL", "page": 3, "parts": 3, "title": "两P视频",
+         "part": "幕后花絮", "pubdate": 1700000000, "status": "done", "first_seen": "x"},
+    ]
+    text = build_index_markdown(_watch(), items, now="t")
+    assert "| 两P视频 · P01 | BV_JUNK | 已下 |" in text
+    assert "| 两P视频 · P02 | BV_SAME | 已下 |" in text
+    assert "| 两P视频 · P03 幕后花絮 | BV_NORMAL | 已下 |" in text
+    assert "video_9d999842" not in text
 
 
 # --------------------------------------------------------------------------

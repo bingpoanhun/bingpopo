@@ -31,8 +31,8 @@ B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
   - UP 主：按发布时间从新到旧，遇到账本里已有的 bvid 即停；新投稿的**所有分P**都入队。
   - 收藏夹：翻页拉全量；新条目入队；本轮完整拉取成功时，账本里已有但列表里消失的条目标 `deleted`（文件保留）。
 - **下载**：DASH 最高可用画质（可配 qn / 编码）→ 视频+音频多线程分块下载（断点续传）→ ffmpeg 无损封装 mp4/mkv → 弹幕 XML、字幕 SRT、封面原图；默认同时下 2 个条目。
-- **归档布局**：`<downloads>/<watch名>/<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/`；单P 文件名 `{title}.mp4`，多P `P{p:02d} {part}.mp4`；每期目录写 `info.json`。
-- **索引**：每个 watch 根目录一份 `索引.md`（日期 | 标题 | BV | 状态），每次 `once`/`run` 有变化自动重写，`bili-watch index [--watch N]` 可手动重建；`deleted` 条目单列「已消失（本地留底）」区块。
+- **归档布局**：`<downloads>/<watch名>/<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/`；单P 文件名 `{title}.mp4`；多P 默认 `P{NN} {part}.mp4`，若分P名是 B 站自动生成的乱名（空、与标题相同、纯数字、`video_xxx`、UUID/32位hex、≥16位含数字的随机串）则只用 `P{NN}.mp4`；每期目录写 `info.json`。
+- **索引**：每个 watch 根目录一份 `索引.md`（日期 | 标题 | BV | 状态），每次 `once`/`run` 有变化自动重写；`bili-watch index [--watch N] [--all]` 可手动重建（默认跳过停用的 watch，`--all` 包含停用项，`--watch N` 指定项无论是否停用都建）；`deleted` 条目单列「已消失（本地留底）」区块。
 - **账本**：SQLite（`watches` / `items`），状态 `pending → downloading → done / failed / deleted`，失败下一轮重试，最多 3 次。
 - **命名模板**：`{title}` `{part}` `{p}` `{bvid}` `{up}` `{watch}` `{date}` `{year}` `{month}` `{day}` `{cid}`（支持 `{p:02d}` 这类格式规范）。
 - **通知**：配置 `notify.webhook_url` 后，每轮有新完成 / 新 deleted 时 POST 一次汇总 JSON；不配置不发。
@@ -65,7 +65,7 @@ bili-watch add https://space.bilibili.com/2 --backfill   # 例外：把当前可
 bili-watch list
 bili-watch once                                    # 扫一轮并下载新条目
 bili-watch run --interval 1200                     # 常驻：每 20 分钟一轮，Ctrl-C 退出
-bili-watch index                                   # 手动重建所有 watch 的 索引.md
+bili-watch index                                   # 手动重建启用 watch 的 索引.md（--all 包含停用项）
 bili-watch remove 1                                # 移除追更项（账本删除，文件保留）
 ```
 
@@ -96,7 +96,7 @@ bili-watch once --scan-only                        # 只扫描入账，不下载
 | `add <url> [--name N] [--backfill] [--no-fetch]` | 添加 UP 主空间或收藏夹；默认只记基线、不下载历史 |
 | `list [--json]` | 列出追更项 |
 | `remove <id>` | 移除追更项与账本（不删已下载文件） |
-| `index [--watch N]` | 重建 watch 根目录下的 `索引.md`（默认全部，`--watch` 只重建一个） |
+| `index [--watch N] [--all]` | 重建 watch 根目录下的 `索引.md`：默认只重建启用的 watch；`--all` 包含停用（enabled=0）项；`--watch N` 只重建指定项（无论是否停用） |
 | `once [--scan-only]` | 扫描一轮并下载；有追更项扫描失败时退出码 1（其余项仍会继续处理） |
 | `run [--interval S] [--scan-only]` | 常驻循环；首次立即扫一轮；Ctrl-C / Ctrl-Break 干净退出（退出码 0） |
 | `config` | 显示数据目录与当前生效配置 |
@@ -133,12 +133,12 @@ downloads/
     ├── 索引.md                                # watch 级索引（自动维护）
     ├── 2026-07/                               # <YYYY-MM>/（投稿发布月份）
     │   └── 2026-07-12 帮不帮？ [BV1ujNV6qEXg]/  # <YYYY-MM-DD> <标题> [<bvid>]/
-    │       ├── P01 video_9d99....mp4          # 多P：P{p:02d} {part}.mp4
-    │       ├── P02 video_xxxx....mp4
+    │       ├── P01.mp4                        # 多P：分P名是乱名（video_xxx/UUID 等）→ P{NN}.mp4
+    │       ├── P02 幕后花絮.mp4               # 正常自定义分P名 → P{NN} {part}.mp4
     │       ├── info.json                      # 该期元数据快照（多P 时每P 在 pages 数组）
-    │       ├── P01 video_9d99....danmaku.xml  # 弹幕（可选）
-    │       ├── P01 video_9d99....srt          # 字幕（可选）
-    │       └── P01 video_9d99....cover.jpg    # 封面（可选）
+    │       ├── P01.danmaku.xml                # 弹幕（可选）
+    │       ├── P01.srt                        # 字幕（可选）
+    │       └── P01.cover.jpg                  # 封面（可选）
     └── 2026-06/
         └── 2026-06-01 某个单P视频 [BV1xxxxxxxxx]/
             ├── 某个单P视频.mp4                # 单P：{title}.mp4
@@ -149,6 +149,17 @@ downloads/
 - 日期全部来自投稿发布时间 `pubdate`（本地时区）；`pubdate` 缺失时退回当前日期。
 - 旧版本/自定义模板下载的文件不会被移动或删除；新布局只影响之后的下载。
 - 修改 `download.template` / `download.filename` 可自定义布局，详见下文。
+
+**多P 文件名规则**（`download.filename` 留空时的自动命名）：`P{NN} {part}`，但如果分P名被判为「乱名」则省略 `{part}`，只用 `P{NN}`。判为乱名的规则（`archive.is_meaningful_part_name`）：
+
+1. 空或全空白；
+2. 与视频标题相同（上传者没单独给分P起名）；
+3. 纯数字（如 `1`、`002`、`20240101`）；
+4. `video_xxx` / `video-xxx` 形式（B 站自动生成，如 `video_9d999842-78bb-...-mu0-...`）；
+5. UUID（带/不带连字符、大小写、花括号）或 32 位十六进制串；
+6. 长随机串：长度 ≥ 16、只含 `[0-9A-Za-z_+/=-]`（无空格/中文/标点）且至少含一个数字。
+
+其余（中文名、`Part 2 幕后花絮`、`OP`、`P2`、带空格的长英文名等）视为正常分P名，保留在文件名里。索引标题里也同样会隐藏乱名分P名。
 
 ### 索引.md
 
@@ -167,7 +178,7 @@ downloads/
 
 | 日期 | 标题 | BV | 状态 |
 | --- | --- | --- | --- |
-| 2026-07-12 | 帮不帮？ · P02 video_xxxx | BV1ujNV6qEXg | 已下 |
+| 2026-07-12 | 帮不帮？ · P02 | BV1ujNV6qEXg | 已下 |
 | 2026-07-01 | 新视频 | BV1yyyyyyyyy | 待下 |
 | 2026-06-20 | 失败视频 | BV1zzzzzzzzz | 失败 |
 
@@ -179,8 +190,11 @@ downloads/
 ```
 
 - 状态：`已下`（done）/ `待下`（pending、downloading）/ `失败`（failed）/ `已消失`（deleted，单独区块）。
-- 正常条目按日期倒序；多P条目每P一行，标题后附 `· P{NN} {part}`。
-- 每次 `once` / `run` 里账本有变化（新入队、完成、失败、deleted、中断恢复）就重写对应 watch 的索引；`bili-watch index [--watch N]` 可随时手动重建。
+- 正常条目按日期倒序；多P条目每P一行，标题后附 `· P{NN}`，分P名正常时再附 ` {part}`（乱名不显示）。
+- 每次 `once` / `run` 里账本有变化（新入队、完成、失败、deleted、中断恢复）就重写对应 watch 的索引；`bili-watch index [--watch N] [--all]` 可随时手动重建：
+  - 默认只重建**启用**（enabled=1）的 watch，**跳过停用的 watch**（其索引文件保持原样）；
+  - `--all` 强制包含停用的 watch；
+  - `--watch N` 只重建指定 ID，无论它是否停用。
 - `add` 时会先生成一份空索引，让归档目录立即可见。
 
 ### info.json（每期文件夹一份）
@@ -204,12 +218,12 @@ downloads/
       "page": 1, "parts": 2, "cid": 39891898365,
       "part": "video_9d999842-...", "duration": 11,
       "url": "https://www.bilibili.com/video/BV1ujNV6qEXg?p=1",
-      "file": "P01 video_9d999842-....mp4",
+      "file": "P01.mp4",
       "downloaded_at": "2026-12-31 23:58:10",
       "fetched_at": "2026-12-31 23:58:10",
       "stream": {"video": {"quality": 80, "codec": "hevc", "width": 1080, "height": 1920, "fps": 24, "bandwidth": 2340000},
                  "audio": {"id": 30280, "bandwidth": 89000}},
-      "extras": {"danmaku": "P01 ....danmaku.xml", "subtitle": "P01 ....srt", "cover": "P01 ....cover.jpg"}
+      "extras": {"danmaku": "P01.danmaku.xml", "subtitle": "P01.srt", "cover": "P01.cover.jpg"}
     },
     {"page": 2, "...": "同结构"}
   ],
@@ -282,7 +296,7 @@ downloads/
 模板分两级：
 
 1. **`download.template`（目录）**：相对 `<下载根>/<watch 名>/` 的目录路径。默认 `{year}-{month}/{year}-{month}-{day} {title} [{bvid}]`，即 `<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/`。
-2. **`download.filename`（文件名）**：留空自动 —— **单P** `{title}`、**多P** `P{p:02d} {part}`；也可显式指定（所有条目共用）。
+2. **`download.filename`（文件名）**：留空自动 —— **单P** `{title}`；**多P** 正常分P名用 `P{p:02d} {part}`，乱名（规则见「归档布局 → 多P 文件名规则」）只用 `P{p:02d}`；也可显式指定（所有条目共用，不再套用自动规则）。
 
 可用变量（两级模板都能用）：
 
@@ -374,11 +388,11 @@ pending ──> downloading ──> done
 
 ```bash
 pip install -e ".[dev]"
-pytest                      # 130 个测试，全部 mock，不联网
+pytest                      # 168 个测试，全部 mock，不联网
 ```
 
-- 源码：`biliwatch/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别与基线、`scheduler.py` 轮询/下载调度、`archive.py` 归档布局（`info.json` / `索引.md`）、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
-- 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、默认/待建立基线、收藏夹 deleted 标记、未拉全不误标、重试上限、归档布局与模板、`info.json`、`索引.md` 生成与按需重写、下载流水线、webhook（本地 HTTP 服务）、CLI 参数与各命令。
+- 源码：`biliwatch/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别与基线、`scheduler.py` 轮询/下载调度、`archive.py` 归档布局（`info.json` / `索引.md` / 分P乱名判定）、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
+- 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、默认/待建立基线、收藏夹 deleted 标记、未拉全不误标、重试上限、归档布局与模板、分P乱名判定与文件名回退、`info.json`、`索引.md` 生成/按需重写/`index` 默认跳过停用项、下载流水线、webhook（本地 HTTP 服务）、CLI 参数与各命令。
 
 ---
 

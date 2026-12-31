@@ -3,7 +3,7 @@
 目录约定（默认模板）::
 
     <下载根>/<watch 名>/
-    ├── 索引.md                                  # 每次有变化后自动重写，`bili-watch index` 可重建
+    ├── 索引.md                                  # 每次有变化后自动重写；`bili-watch index [--all]` 可重建（默认跳过停用 watch）
     └── <YYYY-MM>/
         └── <YYYY-MM-DD> <标题> [<bvid>]/        # 一期视频一个文件夹
             ├── <标题>.mp4                       # 单P
@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 from pathlib import Path
 
 from .core import sanitize_filename
@@ -23,6 +24,43 @@ from .store import now_iso
 
 INDEX_NAME = "索引.md"
 INFO_NAME = "info.json"
+
+# 分P名“乱名”判定（用于多P文件名与索引显示）
+_UUID_RE = re.compile(
+    r"^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?$", re.I)
+_HEX32_RE = re.compile(r"^[0-9a-f]{32}$", re.I)
+_VIDEO_ID_RE = re.compile(r"^video[_-][0-9a-z_-]+$", re.I)
+# 长随机串：>=16 位，只含字母/数字/下划线/连字符/加号/斜杠/等号，且至少含一个数字
+_RANDOM_TOKEN_RE = re.compile(r"^(?=[0-9A-Za-z_+/=-]{16,}$)(?=.*\d)[0-9A-Za-z_+/=-]+$")
+
+
+def is_meaningful_part_name(part, title="") -> bool:
+    """判断分P名是否有意义（False = B 站自动生成的乱名 / 无效名，应省略）。
+
+    判为 False 的规则（满足任一条）：
+      1. 空或全空白；
+      2. 与视频标题相同（上传者没单独给分P起名）；
+      3. 纯数字（``1``、``002``、``20240101``）；
+      4. ``video_xxx`` / ``video-xxx`` 形式（B 站自动生成，
+         如 ``video_9d999842-78bb-4f2d-b7aa-b68276372a35_mu0-1hc-6tx4k-7sk``）；
+      5. UUID（带不带连字符、大小写、花括号均可）或 32 位十六进制串；
+      6. 长随机串：长度 >= 16、只含 ``[0-9A-Za-z_+/=-]``（无空格/中文/标点）且至少含一个数字。
+    其余（中文名、带空格的英文名、OP/ED/P2 这类短名等）视为有意义。
+    """
+    s = str(part or "").strip()
+    if not s:
+        return False
+    if title and s == str(title).strip():
+        return False
+    if s.isdigit():
+        return False
+    if _UUID_RE.match(s) or _HEX32_RE.match(s):
+        return False
+    if _VIDEO_ID_RE.match(s):
+        return False
+    if _RANDOM_TOKEN_RE.match(s):
+        return False
+    return True
 
 STATUS_TEXT = {
     "done": "已下",
@@ -138,7 +176,8 @@ def _title_of(row) -> str:
     if parts > 1:
         title += " · P%02d" % int(row.get("page") or 1)
         part = str(row.get("part") or "").replace("\r", " ").replace("\n", " ").strip()
-        if part and part != raw_title:
+        # 乱名（UUID / video_xxx / 与标题相同等）不显示在索引标题里
+        if part and part != raw_title and is_meaningful_part_name(part, raw_title):
             title += " " + part
     title = title.replace("|", "\\|") or "（无标题）"
     return title

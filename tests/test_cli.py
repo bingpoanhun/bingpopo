@@ -42,9 +42,13 @@ def test_parser_global_data_dir_before_and_after_subcommand():
     a = p.parse_args(["add", "space.bilibili.com/1"])
     assert a.backfill is False and a.no_fetch is False and a.name is None
     a = p.parse_args(["index", "--watch", "3", "--data-dir", "I"])
-    assert a.command == "index" and a.watch == 3 and a.data_dir == "I"
+    assert a.command == "index" and a.watch == 3 and a.data_dir == "I" and a.all is False
     a = p.parse_args(["index"])
-    assert a.command == "index" and a.watch is None
+    assert a.command == "index" and a.watch is None and a.all is False
+    a = p.parse_args(["index", "--all"])
+    assert a.all is True and a.watch is None
+    a = p.parse_args(["index", "--watch", "2", "--all"])
+    assert a.watch == 2 and a.all is True
     with pytest.raises(SystemExit):  # 旧 --baseline 已移除（默认即基线）
         p.parse_args(["add", "space.bilibili.com/1", "--baseline"])
 
@@ -61,12 +65,16 @@ def test_help_and_version(capsys):
     assert ei.value.code == 0
     add_help = capsys.readouterr().out
     assert "--backfill" in add_help and "--baseline" not in add_help and "--no-fetch" in add_help
+    with pytest.raises(SystemExit) as ei:
+        cli.main(["index", "--help"])
+    index_help = capsys.readouterr().out
+    assert "--all" in index_help and "--watch" in index_help and "停用" in index_help
     code, out, _ = run(capsys)  # 无子命令 → 打印帮助
     assert code == 0 and "usage: bili-watch" in out
     with pytest.raises(SystemExit) as ei:
         cli.main(["--version"])
     assert ei.value.code == 0
-    assert "bili-watch 1.1.0" in capsys.readouterr().out
+    assert "bili-watch 1.1.1" in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------
@@ -444,6 +452,63 @@ def test_index_command_rebuilds_all_and_selected(monkeypatch, capsys, data_dir):
 def test_index_command_empty_watches(capsys, data_dir):
     code, out, _ = run(capsys, "--data-dir", str(data_dir), "index")
     assert code == 0 and "追更列表为空" in out
+
+
+def test_index_command_skips_disabled_by_default_and_all_includes(capsys, data_dir):
+    st = Store(data_dir / "state.db")
+    w1 = st.add_watch("up", "1", "启用UP")
+    w2 = st.add_watch("up", "2", "停用UP")
+    st.add_item(w1, "BV_ACTIVE", cid=1, page=1, title="启用项")
+    st.add_item(w2, "BV_DISABLED", cid=2, page=1, title="停用项")
+    st.set_watch_enabled(w2, False)
+    st.close()
+
+    active_idx = data_dir / "downloads" / "启用UP" / "索引.md"
+    disabled_idx = data_dir / "downloads" / "停用UP" / "索引.md"
+    disabled_idx.parent.mkdir(parents=True, exist_ok=True)
+    disabled_idx.write_text("OLD-SENTINEL", encoding="utf-8")
+
+    # 默认：只重建启用的 watch，停用项及其索引原样不动
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "index")
+    assert code == 0
+    assert str(active_idx) in out and str(disabled_idx) not in out
+    assert active_idx.is_file() and "BV_ACTIVE" in active_idx.read_text(encoding="utf-8")
+    assert disabled_idx.read_text(encoding="utf-8") == "OLD-SENTINEL"
+
+    # --all：包含停用项
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "index", "--all")
+    assert code == 0
+    assert str(active_idx) in out and str(disabled_idx) in out
+    text = disabled_idx.read_text(encoding="utf-8")
+    assert "BV_DISABLED" in text and "停用UP" in text and "- 启用：否" in text
+
+    # --watch N：指定了就不管是否停用，照旧重建
+    disabled_idx.unlink()
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "index", "--watch", "2")
+    assert code == 0 and str(disabled_idx) in out and str(active_idx) not in out
+    assert disabled_idx.is_file() and "BV_DISABLED" in disabled_idx.read_text(encoding="utf-8")
+
+
+def test_index_command_only_disabled_watches_without_all(capsys, data_dir):
+    st = Store(data_dir / "state.db")
+    wid = st.add_watch("up", "1", "停用UP")
+    st.set_watch_enabled(wid, False)
+    st.close()
+    idx = data_dir / "downloads" / "停用UP" / "索引.md"
+
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "index")
+    assert code == 0
+    assert "没有启用的追更项" in out and "--all" in out
+    assert not idx.exists()
+
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "index", "--all")
+    assert code == 0 and str(idx) in out
+    assert idx.is_file()
+
+    # --watch 指定停用项也能建
+    idx.unlink()
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "index", "--watch", "1")
+    assert code == 0 and idx.is_file()
 
 
 def test_run_exits_cleanly_on_keyboard_interrupt(monkeypatch, capsys, data_dir):

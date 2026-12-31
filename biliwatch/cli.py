@@ -315,16 +315,21 @@ def cmd_add(args, paths: Paths, cfg, store: Store) -> int:
 def cmd_index(args, paths: Paths, cfg, store: Store) -> int:
     root = archive.downloads_root(paths.root, cfg)
     if args.watch is not None:
+        # 指定 --watch 时照旧：无论是否停用都重建
         w = store.get_watch(args.watch)
         if not w:
             print("没有 id=%d 的追更项" % args.watch)
             return 1
         watches = [w]
     else:
-        watches = store.list_watches()
-    if not watches:
-        print("追更列表为空，没有可生成的索引。")
-        return 0
+        all_watches = store.list_watches()
+        if not all_watches:
+            print("追更列表为空，没有可生成的索引。")
+            return 0
+        watches = [w for w in all_watches if args.all or w["enabled"]]
+        if not watches:
+            print("没有启用的追更项；如需包含已停用（enabled=0）的追更项请加 --all。")
+            return 0
     for w in watches:
         items = store.items_by_watch(w["id"])
         path = archive.write_index(w, items, archive.watch_root(root, w))
@@ -533,9 +538,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_remove)
 
     p = sub.add_parser("index", parents=[data_parent],
-                       help="重建 watch 根目录下的 索引.md（每次 once/run 有变化会自动重写）")
+                       help="重建 watch 根目录下的 索引.md（每次 once/run 有变化会自动重写；默认跳过停用项）")
     p.add_argument("--watch", type=int, default=None, metavar="N",
-                   help="只重建指定追更项 ID 的索引（默认重建全部）")
+                   help="只重建指定追更项 ID 的索引（无论是否停用；默认重建全部启用的）")
+    p.add_argument("--all", action="store_true",
+                   help="包含已停用（enabled=0）的追更项（默认跳过停用项）")
     p.set_defaults(func=cmd_index)
 
     p = sub.add_parser("once", parents=[data_parent], help="扫描一轮并下载本轮新条目")
