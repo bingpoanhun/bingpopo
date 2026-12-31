@@ -138,12 +138,23 @@ def sanitize_filename(name, maxlen=120):
 
 
 def fmt_template(tpl, ctx):
-    """模板替换：{title} {part} {p} {bvid} {up} {watch} {date} {cid} 等。"""
-    out = str(tpl or "")
-    for k, v in ctx.items():
-        out = out.replace("{%s}" % k, str(v))
-    out = re.sub(r"\{[a-zA-Z_]+\}", "", out)
-    return out
+    """模板替换：支持 ``{key}`` 与 ``{key:spec}``（如 ``{p:02d}``）；未知占位符替换为空串。"""
+    def repl(m):
+        key, spec = m.group(1), m.group(2)
+        if key not in ctx:
+            return ""
+        val = ctx[key]
+        if spec:
+            try:
+                return format(val, spec)
+            except (TypeError, ValueError):
+                return str(val)
+        return str(val)
+
+    return _PLACEHOLDER_RE.sub(repl, str(tpl or ""))
+
+
+_PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::([^{}]*))?\}")
 
 
 def find_ffmpeg():

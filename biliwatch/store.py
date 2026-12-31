@@ -16,7 +16,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS watches (
@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS items (
     title         TEXT    NOT NULL DEFAULT '',
     part          TEXT    NOT NULL DEFAULT '',
     up_name       TEXT    NOT NULL DEFAULT '',
+    up_mid        INTEGER NOT NULL DEFAULT 0,
     cover         TEXT    NOT NULL DEFAULT '',
     pubdate       INTEGER NOT NULL DEFAULT 0,
     duration      INTEGER NOT NULL DEFAULT 0,
@@ -89,6 +90,13 @@ class Store:
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(_SCHEMA)
             self.conn.commit()
+            self._ensure_columns()
+
+    def _ensure_columns(self):
+        """旧版本 state.db 的轻量迁移（新增列）。"""
+        cols = {r["name"] for r in self._all("PRAGMA table_info(items)")}
+        if "up_mid" not in cols:
+            self._run("ALTER TABLE items ADD COLUMN up_mid INTEGER NOT NULL DEFAULT 0")
 
     def close(self):
         with self._lock:
@@ -189,6 +197,7 @@ class Store:
         title="",
         part="",
         up_name="",
+        up_mid=0,
         cover="",
         pubdate=0,
         duration=0,
@@ -200,13 +209,13 @@ class Store:
         now = now_iso()
         cur = self._run(
             "INSERT OR IGNORE INTO items "
-            "(watch_id, bvid, aid, cid, page, parts, title, part, up_name, cover, "
+            "(watch_id, bvid, aid, cid, page, parts, title, part, up_name, up_mid, cover, "
             " pubdate, duration, status, first_seen, last_seen) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 int(watch_id), bvid, int(aid or 0), int(cid or 0), int(page or 1),
-                int(parts or 1), title or "", part or "", up_name or "", cover or "",
-                int(pubdate or 0), int(duration or 0), status, now, now,
+                int(parts or 1), title or "", part or "", up_name or "", int(up_mid or 0),
+                cover or "", int(pubdate or 0), int(duration or 0), status, now, now,
             ),
         )
         if cur.rowcount <= 0:
@@ -272,12 +281,12 @@ class Store:
             (now_iso(), int(item_id)),
         )
 
-    def mark_done(self, item_id, file_path) -> None:
+    def mark_done(self, item_id, file_path, downloaded_at=None) -> None:
         now = now_iso()
         self._run(
             "UPDATE items SET status = 'done', file_path = ?, error = '', "
             "downloaded_at = ?, last_seen = ? WHERE id = ?",
-            (str(file_path), now, now, int(item_id)),
+            (str(file_path), downloaded_at or now, now, int(item_id)),
         )
 
     def mark_failed(self, item_id, error) -> int:
@@ -319,3 +328,8 @@ class Store:
                 "WHERE status = 'downloading'"
             )
         return len(rows)
+
+    def stuck_downloading_watch_ids(self):
+        """当前卡在 downloading 状态的条目所属的 watch id 集合。"""
+        rows = self._all("SELECT DISTINCT watch_id FROM items WHERE status = 'downloading'")
+        return {int(r["watch_id"]) for r in rows}

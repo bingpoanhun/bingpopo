@@ -4,12 +4,15 @@
 
 1. 扫描（每个启用的追更项）：
    * UP 主：``get_space_videos(order='pubdate')`` 从新到旧，遇到账本里已有的 bvid 即停；
-     新投稿的每个分P（``get_pagelist``）都入账为 pending。
+     新投稿的每个分P（``get_pagelist``）都入账为 pending。基线（``baseline``）支持
+     ``{"pubdate": N}`` 与 ``{"pending": true}``（首次成功轮询时把可见内容记为基线）。
    * 收藏夹：翻页拉全量；新条目入账；**仅当确认拉全**时，账本里已有但本轮没看到的
-     条目标 deleted（保留 file_path）。
+     条目标 deleted（保留 file_path）。基线 ``{"bvids": [...]}`` 或 ``{"pending": true}``。
 2. 下载（非 scan_only 时）：pending 与 attempts 未达上限的 failed 条目，
    并发 ``download.concurrency`` 个；失败累加 attempts，达到 ``max_retries`` 后不再重试。
-3. 通知：本轮有新完成 / 新 deleted 且配置了 webhook 时 POST 一次汇总 JSON。
+   成品按归档布局落盘（见 ``archive.py``），每期文件夹写 ``info.json``。
+3. 通知 + 索引：有新完成 / 新 deleted 且配置了 webhook 时 POST 一次汇总 JSON；
+   对账本有变化的 watch 重写其根目录的 ``索引.md``。
 """
 from __future__ import annotations
 
@@ -22,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import notify
+from . import archive, notify
 from .core import (
     BiliClient,
     BiliError,
@@ -33,7 +36,8 @@ from .core import (
     pick_video,
     sanitize_filename,
 )
-from .watchlist import fetch_all_fav_items
+from .store import now_iso
+from .watchlist import fetch_all_fav_items, is_pending_baseline
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +64,7 @@ class RoundResult:
         self.deleted = []       # 本轮新判定 deleted（dict 列表）
         self.errors = []        # 扫描追更项时的错误信息
         self.aborted = ""       # 触发本轮提前中止的原因（登录失效 / 风控）
+        self.changed_watches = set()  # 本轮账本有变化、需要重写 索引.md 的 watch id
 
     @property
     def ok(self):
@@ -90,21 +95,18 @@ class Scheduler:
         return self.cfg.get("poll") or {}
 
     def download_root(self) -> Path:
-        d = str(self._dl_cfg().get("dir") or "").strip()
-        if d:
-            return Path(os.path.expanduser(d))
-        if self.data_dir is not None:
-            return self.data_dir / "downloads"
-        return Path.cwd() / "downloads"
+        return archive.downloads_root(self.data_dir, self.cfg)
 
     # ------------------------------------------------------------------ 一轮
 
     def run_round(self, scan_only=False) -> RoundResult:
         res = RoundResult()
         self._abort_round = False
+        stuck = self.store.stuck_downloading_watch_ids()
         recovered = self.store.recover_interrupted()
         if recovered:
             log.info("上次中断遗留 %d 个 downloading 条目，已转为 failed 待重试", recovered)
+            res.changed_watches.update(stuck)
         watches = self.store.list_watches(enabled_only=True)
         res.watches = len(watches)
 
@@ -118,6 +120,8 @@ class Scheduler:
                     new, deleted = self._poll_fav(w)
                 res.new_items.extend(new)
                 res.deleted.extend(deleted)
+                if new or deleted:
+                    res.changed_watches.add(w["id"])
                 res.scanned += 1
                 self.store.mark_watch_polled(w["id"], error="")
             except Exception as e:
@@ -134,7 +138,28 @@ class Scheduler:
 
         if res.completed or res.deleted:
             self._notify(res)
+
+        self._refresh_indexes(res)
         return res
+
+    # ------------------------------------------------------------------ 索引
+
+    def write_watch_index(self, watch):
+        """重写某个 watch 根目录下的 索引.md，返回路径。"""
+        items = self.store.items_by_watch(watch["id"])
+        root = archive.watch_root(self.download_root(), watch)
+        return archive.write_index(watch, items, root)
+
+    def _refresh_indexes(self, res: RoundResult):
+        """本轮账本有变化的 watch 重写索引；失败只记日志，不影响本轮结果。"""
+        for wid in sorted(res.changed_watches):
+            watch = self.store.get_watch(wid)
+            if not watch:
+                continue
+            try:
+                self.write_watch_index(watch)
+            except Exception as e:
+                log.warning("更新索引失败 [%s]：%s", watch["name"], e)
 
     # ------------------------------------------------------------------ 扫描
 
@@ -159,6 +184,12 @@ class Scheduler:
         cover = it.get("cover") or ""
         aid = int(it.get("aid") or 0)
         pub = int(pubdate if pubdate is not None else (it.get("pubdate") or 0))
+        up_mid = int(it.get("up_mid") or 0)
+        if not up_mid and watch.get("kind") == "up":
+            try:
+                up_mid = int(watch.get("target_id") or 0)
+            except (TypeError, ValueError):
+                up_mid = 0
         for pg in pages:
             idx = int(pg.get("index") or 1)
             rid = self.store.add_item(
@@ -171,6 +202,7 @@ class Scheduler:
                 title=title,
                 part=pg.get("title") or "",
                 up_name=up_name or watch["name"],
+                up_mid=up_mid,
                 cover=cover,
                 pubdate=pub,
                 duration=int(pg.get("duration") or it.get("duration") or 0),
@@ -187,7 +219,9 @@ class Scheduler:
         ps = max(1, int(pc.get("space_page_size", 30)))
         max_pages = max(1, int(pc.get("max_space_pages", 3)))
         delay = float(pc.get("page_delay_s", 0.2))
-        baseline = _load_json(watch.get("baseline"))
+        baseline_text = watch.get("baseline") or ""
+        baseline = _load_json(baseline_text)
+        pending = is_pending_baseline(baseline_text)
         base_pub = int(baseline.get("pubdate") or 0)
 
         new_rows = []
@@ -195,6 +229,18 @@ class Scheduler:
         for pn in range(1, max_pages + 1):
             data = self.client.get_space_videos(mid, pn=pn, ps=ps, order="pubdate")
             items = data.get("items") or []
+            if pending:
+                # “待建立基线”：首次成功轮询把当前可见内容记为已见，不入队不下载
+                if pn == 1:
+                    top = items[0] if items else {}
+                    new_base = {"pubdate": int(top.get("created") or 0),
+                                "bvid": top.get("bvid") or ""}
+                    text = json.dumps(new_base, ensure_ascii=False)
+                    self.store.set_watch_baseline(watch["id"], text)
+                    watch["baseline"] = text
+                    log.info("UP [%s] 已建立初始基线（最新投稿 %s，pubdate=%s），本轮不入队",
+                             watch["name"], new_base["bvid"] or "无", new_base["pubdate"])
+                return [], []
             if not items:
                 break
             stopped = False
@@ -231,7 +277,20 @@ class Scheduler:
         items, complete = fetch_all_fav_items(
             self.client, media_id, page_size=ps, max_pages=max_pages, delay=delay)
 
-        baseline = _load_json(watch.get("baseline"))
+        baseline_text = watch.get("baseline") or ""
+        if is_pending_baseline(baseline_text):
+            # “待建立基线”：首次完整拉取成功时把当前 bvid 全集记为基线，不入队
+            if not complete:
+                log.warning("收藏夹 [%s] 未拉全（超过 max_fav_pages=%d），暂不建立基线，本轮不入队",
+                            watch["name"], max_pages)
+                return [], []
+            bvids = [it["bvid"] for it in items if it.get("bvid")]
+            text = json.dumps({"bvids": bvids}, ensure_ascii=False)
+            self.store.set_watch_baseline(watch["id"], text)
+            watch["baseline"] = text
+            log.info("收藏夹 [%s] 已建立初始基线（%d 条），本轮不入队", watch["name"], len(bvids))
+            return [], []
+        baseline = _load_json(baseline_text)
         base_bvids = set(baseline.get("bvids") or [])
         ledger = self.store.items_by_watch(watch["id"])
         known_bvids = {r["bvid"] for r in ledger}
@@ -316,10 +375,11 @@ class Scheduler:
         except Exception as e:
             self._fail_item(item, res, lock, str(e) or type(e).__name__, None)
         else:
-            self.store.mark_done(item["id"], path)
+            self.store.mark_done(item["id"], path, downloaded_at=now_iso())
             row = self.store.get_item(item["id"])
             with lock:
                 res.completed.append(row)
+                res.changed_watches.add(item["watch_id"])
             log.info("下载完成 [%s] %s P%s → %s",
                      watch["name"], item["bvid"], item["page"], path)
 
@@ -329,6 +389,7 @@ class Scheduler:
         row = self.store.get_item(item["id"])
         with lock:
             res.failed.append(row)
+            res.changed_watches.add(item["watch_id"])
         if attempts >= max_retries:
             log.error("下载失败（%d/%d 次，不再重试）%s：%s",
                       attempts, max_retries, item["bvid"], msg)
@@ -342,7 +403,10 @@ class Scheduler:
             log.warning("本轮剩余下载中止：%s", reason)
 
     def download_item(self, watch, item) -> str:
-        """下载单个条目并返回成品路径；失败抛异常（由调度层记账）。"""
+        """下载单个条目并返回成品路径；失败抛异常（由调度层记账）。
+
+        成功后在成品所在目录写/更新 ``info.json`` 元数据快照（弹幕/字幕/封面也落在这里）。
+        """
         cfg = self._dl_cfg()
         bvid = item["bvid"]
         cid = int(item.get("cid") or 0)
@@ -351,7 +415,8 @@ class Scheduler:
             cid = self._resolve_cid(item, page)
         out_path = self.output_path(watch, item)
         if out_path.is_file() and out_path.stat().st_size > 0:
-            self._extras(item, cid, out_path)
+            extras = self._extras(item, cid, out_path)
+            self._write_info(watch, item, cid, out_path, extras=extras)
             return str(out_path)
 
         streams = self.client.get_streams(bvid=bvid, cid=cid)
@@ -362,6 +427,7 @@ class Scheduler:
         threads = max(1, int(cfg.get("threads") or 8))
         container = str(cfg.get("container") or "mp4")
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        stream_info = {}
 
         if video:
             v_tmp = str(out_path) + ".video.m4s"
@@ -379,14 +445,38 @@ class Scheduler:
                         os.remove(p)
                 except OSError as e:
                     log.debug("清理临时流文件失败 %s: %s", p, e)
+            stream_info = self._stream_info(video, audio)
         elif streams.get("durl"):
             self.client.download_file(streams["durl"], str(out_path), threads=threads,
                                       referer=referer)
         else:
             raise BiliError("没有可用的视频流（可能需要登录 / 大会员，或视频已失效）")
 
-        self._extras(item, cid, out_path)
+        extras = self._extras(item, cid, out_path)
+        self._write_info(watch, item, cid, out_path, stream_info=stream_info, extras=extras)
         return str(out_path)
+
+    @staticmethod
+    def _stream_info(video, audio):
+        """整理写入 info.json 的选流信息（只保留能拿到的字段）。"""
+        info = {}
+        if video:
+            vs = {}
+            if video.get("id") is not None:
+                vs["quality"] = video.get("id")
+            for k in ("codec", "codecs", "width", "height", "fps", "bandwidth"):
+                if video.get(k):
+                    vs[k] = video.get(k)
+            if vs:
+                info["video"] = vs
+        if audio:
+            au = {}
+            for k in ("id", "bandwidth", "codecs"):
+                if audio.get(k):
+                    au[k] = audio.get(k)
+            if au:
+                info["audio"] = au
+        return info
 
     def _resolve_cid(self, item, page):
         bvid = item["bvid"]
@@ -402,48 +492,140 @@ class Scheduler:
             return cid
         raise BiliError("无法获取 cid（分P 列表为空，视频可能已失效）")
 
-    def output_path(self, watch, item) -> Path:
-        """按命名模板计算成品路径：<下载根>/<watch 名>/<模板>。"""
-        cfg = self._dl_cfg()
-        root = self.download_root() / sanitize_filename(watch["name"], 80)
-        tpl = str(cfg.get("template") or "{title}")
-        page = int(item.get("page") or 1)
-        parts = int(item.get("parts") or 1)
-        if parts > 1 and "{p}" not in tpl and "{part}" not in tpl:
-            tpl = tpl.rstrip("/") + "/{p} {part}"
+    def _template_ctx(self, watch, item):
+        """模板变量：{title} {part} {p} {bvid} {up} {watch} {date} {year} {month} {day} {cid}。"""
         pubdate = int(item.get("pubdate") or 0)
-        if pubdate > 0:
-            date = datetime.datetime.fromtimestamp(pubdate).strftime("%Y-%m-%d")
-        else:
-            date = datetime.datetime.now().strftime("%Y-%m-%d")
-        ctx = {
+        dt = datetime.datetime.fromtimestamp(pubdate) if pubdate > 0 else datetime.datetime.now()
+        return {
             "title": sanitize_filename(item.get("title") or item.get("bvid") or "untitled"),
             "part": sanitize_filename(item.get("part") or ""),
-            "p": page,
+            "p": int(item.get("page") or 1),
             "bvid": sanitize_filename(item.get("bvid") or ""),
             "up": sanitize_filename(item.get("up_name") or ""),
             "watch": sanitize_filename(watch["name"]),
-            "date": date,
+            "date": dt.strftime("%Y-%m-%d"),
+            "year": dt.strftime("%Y"),
+            "month": dt.strftime("%m"),
+            "day": dt.strftime("%d"),
             "cid": item.get("cid") or "",
         }
-        rel = fmt_template(tpl, ctx)
+
+    def output_path(self, watch, item) -> Path:
+        """按归档模板计算成品路径。
+
+        ``<下载根>/<watch 名>/<download.template>/<download.filename 或自动命名>``
+
+        * 默认 template：``{year}-{month}/{year}-{month}-{day} {title} [{bvid}]``
+        * filename 留空时自动：单P ``{title}``；多P ``P{p:02d} {part}``
+        """
+        cfg = self._dl_cfg()
+        root = archive.watch_root(self.download_root(), watch)
+        ctx = self._template_ctx(watch, item)
+
+        rel = fmt_template(str(cfg.get("template") or ""), ctx)
         comps = []
         for comp in str(rel).replace("\\", "/").split("/"):
+            comp = comp.strip()
+            if not comp:
+                continue
             comp = sanitize_filename(comp, 120).strip(" .")
             if comp and comp not in (".", ".."):
                 comps.append(comp)
-        if not comps:
-            comps = [sanitize_filename(item.get("bvid") or "untitled", 120)]
+        base_dir = root.joinpath(*comps) if comps else root
+
+        fname_tpl = str(cfg.get("filename") or "").strip()
+        if not fname_tpl:
+            if int(item.get("parts") or 1) > 1:
+                fname_tpl = "P{p:02d} {part}"
+            else:
+                fname_tpl = "{title}"
+        fname = fmt_template(fname_tpl, ctx)
+        fname = sanitize_filename(str(fname).replace("/", "_").replace("\\", "_"), 120)
         ext = ".mkv" if str(cfg.get("container") or "mp4").lower() == "mkv" else ".mp4"
-        if not comps[-1].lower().endswith((".mp4", ".mkv")):
-            comps[-1] += ext
-        return root.joinpath(*comps)
+        if not fname.lower().endswith((".mp4", ".mkv")):
+            fname += ext
+        return base_dir / fname
+
+    def _write_info(self, watch, item, cid, out_path, stream_info=None, extras=None):
+        """把该条目的元数据快照合并进成品所在目录的 info.json。"""
+        row = self.store.get_item(item["id"]) or dict(item)
+        bvid = row.get("bvid") or item.get("bvid") or ""
+        title = row.get("title") or bvid
+        parts = int(row.get("parts") or 1)
+        page_no = int(row.get("page") or 1)
+        up_name = row.get("up_name") or ""
+        up_mid = int(row.get("up_mid") or 0)
+        if not up_mid and watch.get("kind") == "up":
+            try:
+                up_mid = int(watch.get("target_id") or 0)
+            except (TypeError, ValueError):
+                up_mid = 0
+        base_url = "https://www.bilibili.com/video/%s" % bvid
+        page_url = base_url if parts <= 1 else "%s?p=%d" % (base_url, page_no)
+
+        video = {
+            "bvid": bvid,
+            "title": title,
+            "parts": parts,
+            "url": base_url,
+            "watch": {"id": int(watch["id"]), "name": watch["name"], "kind": watch["kind"]},
+        }
+        aid = int(row.get("aid") or 0)
+        if aid > 0:
+            video["aid"] = aid
+        up = {}
+        if up_name:
+            up["name"] = up_name
+        if up_mid:
+            up["mid"] = up_mid
+        if up:
+            video["up"] = up
+        pubdate = int(row.get("pubdate") or 0)
+        if pubdate > 0:
+            video["pubdate"] = pubdate
+            video["pubdate_text"] = archive.pubdate_text(pubdate)
+        if row.get("cover"):
+            video["cover"] = row["cover"]
+
+        page_doc = {
+            "page": page_no,
+            "parts": parts,
+            "cid": int(cid or row.get("cid") or 0),
+            "url": page_url,
+            "file": Path(out_path).name,
+            "downloaded_at": row.get("downloaded_at") or now_iso(),
+            "fetched_at": now_iso(),
+        }
+        if row.get("part"):
+            page_doc["part"] = row["part"]
+        if int(row.get("duration") or 0) > 0:
+            page_doc["duration"] = int(row["duration"])
+        if stream_info:
+            page_doc["stream"] = stream_info
+        if extras:
+            page_doc["extras"] = extras
+        try:
+            archive.write_info(Path(out_path).parent, video, page_doc)
+        except OSError as e:
+            log.warning("写入 info.json 失败 %s：%s", out_path, e)
+
+    @staticmethod
+    def _cover_existing(stem):
+        for ext in (".jpg", ".png", ".webp", ".avif"):
+            path = stem + ".cover" + ext
+            if os.path.isfile(path):
+                return path
+        return None
 
     def _extras(self, item, cid, out_path):
-        """附属文件：弹幕 XML / 字幕 SRT / 封面原图（失败不影响条目状态）。"""
+        """附属文件：弹幕 XML / 字幕 SRT / 封面原图（失败不影响条目状态）。
+
+        返回 ``{类型: 文件名}``（相对成品所在目录），用于写入 info.json。
+        """
         cfg = self._dl_cfg()
         stem = os.path.splitext(str(out_path))[0]
         bvid = item.get("bvid") or ""
+        out = {}
         if cfg.get("danmaku", True) and cid:
             path = stem + ".danmaku.xml"
             if not os.path.isfile(path):
@@ -451,6 +633,8 @@ class Scheduler:
                     self.client.fetch_danmaku_xml(cid, path)
                 except Exception as e:
                     log.debug("弹幕抓取失败 %s: %s", bvid, e)
+            if os.path.isfile(path):
+                out["danmaku"] = os.path.basename(path)
         if cfg.get("subtitle", True) and cid:
             path = stem + ".srt"
             if not os.path.isfile(path):
@@ -458,13 +642,22 @@ class Scheduler:
                     self.client.fetch_subtitle(bvid, cid, path, aid=item.get("aid") or None)
                 except Exception as e:
                     log.debug("字幕抓取失败 %s: %s", bvid, e)
-        if cfg.get("cover", True) and item.get("cover"):
-            if not any(os.path.isfile(stem + ".cover" + ext)
-                       for ext in (".jpg", ".png", ".webp", ".avif")):
+            if os.path.isfile(path):
+                out["subtitle"] = os.path.basename(path)
+        if cfg.get("cover", True):
+            found = self._cover_existing(stem)
+            if not found and item.get("cover"):
                 try:
-                    self.client.fetch_cover(item["cover"], stem + ".cover.jpg")
+                    got = self.client.fetch_cover(item["cover"], stem + ".cover.jpg")
+                    if got and os.path.isfile(got):
+                        found = got
                 except Exception as e:
                     log.debug("封面抓取失败 %s: %s", bvid, e)
+                if not found:
+                    found = self._cover_existing(stem)
+            if found:
+                out["cover"] = os.path.basename(found)
+        return out
 
     # ------------------------------------------------------------------ 通知
 

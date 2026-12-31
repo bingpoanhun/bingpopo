@@ -35,9 +35,12 @@ DEFAULT_CONFIG = {
         "audio_quality": 0,
         # 封装容器：mp4 / mkv
         "container": "mp4",
-        # 相对 <下载根>/<watch 名>/ 的命名模板；多P视频未含 {p}/{part} 时自动追加 "/{p} {part}"
-        # 可用变量：{title} {part} {p} {bvid} {up} {watch} {date} {cid}
-        "template": "{title}",
+        # 相对 <下载根>/<watch 名>/ 的目录模板（可含 / 分一级或多级目录），默认归档布局：
+        #   <YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/
+        # 可用变量：{title} {part} {p} {bvid} {up} {watch} {date} {year} {month} {day} {cid}
+        "template": "{year}-{month}/{year}-{month}-{day} {title} [{bvid}]",
+        # 每期文件夹里的文件名模板；留空 = 自动：单P用 {title}，多P用 "P{p:02d} {part}"
+        "filename": "",
         # 是否保存弹幕 XML / 字幕 SRT / 封面原图（与视频同目录同名）
         "danmaku": True,
         "subtitle": True,
@@ -144,8 +147,10 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError("download.codec 只能是 auto / avc / hevc / av1")
     if dl.get("container") not in ("mp4", "mkv"):
         raise ConfigError("download.container 只能是 mp4 / mkv")
-    if not isinstance(dl.get("template"), str) or not dl.get("template").strip():
-        raise ConfigError("download.template 不能为空")
+    if not isinstance(dl.get("template"), str):
+        raise ConfigError("download.template 需为字符串（可为空串表示直接放 watch 根目录）")
+    if not isinstance(dl.get("filename", ""), str):
+        raise ConfigError("download.filename 需为字符串（留空表示按单P/多P自动命名）")
     url = nt.get("webhook_url", "")
     if url is not None and not isinstance(url, str):
         raise ConfigError("notify.webhook_url 需为字符串")

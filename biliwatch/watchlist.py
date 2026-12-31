@@ -1,6 +1,7 @@
 """追更目标：链接识别、命名、初始基线、收藏夹全量拉取。"""
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -118,10 +119,11 @@ def fetch_all_fav_items(client, media_id, page_size=20, max_pages=100, delay=0.0
 
 
 def capture_baseline(client, kind, target_id, poll_cfg=None) -> dict:
-    """记录“添加时已存在的内容”，使 `add --baseline` 之后只追更真正的新内容。
+    """记录“添加时已存在的内容”，使添加后只追更真正的新内容。
 
     * UP 主：记录当前最新投稿的 ``pubdate``；轮询遇到 ``created <= pubdate`` 即停。
     * 收藏夹：记录当前全部 bvid；这些 bvid 不算新条目（也不做删除留底）。
+      收藏夹未拉全（超过 ``max_fav_pages``）时抛 WatchError，避免只记一半基线。
     """
     poll_cfg = poll_cfg or {}
     if kind == "up":
@@ -131,12 +133,33 @@ def capture_baseline(client, kind, target_id, poll_cfg=None) -> dict:
             return {"pubdate": 0, "bvid": ""}
         return {"pubdate": int(items[0].get("created") or 0), "bvid": items[0].get("bvid") or ""}
     if kind == "fav":
-        items, _complete = fetch_all_fav_items(
+        items, complete = fetch_all_fav_items(
             client,
             int(target_id),
             page_size=int(poll_cfg.get("fav_page_size", 20)),
             max_pages=int(poll_cfg.get("max_fav_pages", 100)),
             delay=float(poll_cfg.get("page_delay_s", 0.2)),
         )
+        if not complete:
+            raise WatchError(
+                "收藏夹条目超过 max_fav_pages=%d 上限未拉全，无法建立基线"
+                "（调大 poll.max_fav_pages 或使用 --backfill 直接入队）"
+                % int(poll_cfg.get("max_fav_pages", 100))
+            )
         return {"bvids": [it["bvid"] for it in items if it.get("bvid")]}
     raise ValueError("unknown kind: %r" % (kind,))
+
+
+def pending_baseline_json() -> str:
+    """“待建立基线”标记：首次成功轮询时把当时可见内容记为已见，不入队。"""
+    return json.dumps({"pending": True})
+
+
+def is_pending_baseline(baseline) -> bool:
+    if not baseline:
+        return False
+    try:
+        data = json.loads(baseline)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and bool(data.get("pending"))

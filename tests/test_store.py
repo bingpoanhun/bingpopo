@@ -82,13 +82,96 @@ def test_add_item_dedupe_by_watch_bvid_cid_page(store):
 def test_add_item_defaults_and_fields(store):
     wid = _watch(store)
     iid = store.add_item(wid, "BV1AAAAAAAA1", cid=11, page=2, parts=3, title="标题",
-                         part="第二P", up_name="UP", cover="http://c", pubdate=123,
-                         duration=60, aid=99)
+                         part="第二P", up_name="UP", up_mid=4321, cover="http://c",
+                         pubdate=123, duration=60, aid=99)
     row = store.get_item(iid)
     assert row["status"] == "pending" and row["attempts"] == 0 and row["file_path"] == ""
     assert row["parts"] == 3 and row["part"] == "第二P" and row["aid"] == 99
+    assert row["up_mid"] == 4321
     assert row["watch_name"] == "测试UP" and row["watch_kind"] == "up"
     assert row["first_seen"] and row["last_seen"] and row["downloaded_at"] is None
+
+
+def test_mark_done_accepts_explicit_downloaded_at(store):
+    wid = _watch(store)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=1, page=1)
+    store.mark_done(iid, "/x.mp4", downloaded_at="2026-01-02 03:04:05")
+    row = store.get_item(iid)
+    assert row["downloaded_at"] == "2026-01-02 03:04:05" and row["status"] == "done"
+
+
+def test_stuck_downloading_watch_ids(store):
+    wid = _watch(store)
+    other = _watch(store, "fav", "7", "收藏")
+    a = store.add_item(wid, "BV1AAAAAAAA1", cid=1, page=1)
+    store.add_item(other, "BV1BBBBBBBB2", cid=2, page=1)
+    assert store.stuck_downloading_watch_ids() == set()
+    store.mark_downloading(a)
+    assert store.stuck_downloading_watch_ids() == {wid}
+
+
+def test_migrates_items_table_without_up_mid(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(str(db))
+    conn.executescript("""
+        CREATE TABLE watches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            added_at TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            baseline TEXT NOT NULL DEFAULT '',
+            last_poll_at TEXT NOT NULL DEFAULT '',
+            last_error TEXT NOT NULL DEFAULT '',
+            UNIQUE (kind, target_id)
+        );
+        CREATE TABLE items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            watch_id INTEGER NOT NULL,
+            bvid TEXT NOT NULL,
+            aid INTEGER NOT NULL DEFAULT 0,
+            cid INTEGER NOT NULL DEFAULT 0,
+            page INTEGER NOT NULL DEFAULT 1,
+            parts INTEGER NOT NULL DEFAULT 1,
+            title TEXT NOT NULL DEFAULT '',
+            part TEXT NOT NULL DEFAULT '',
+            up_name TEXT NOT NULL DEFAULT '',
+            cover TEXT NOT NULL DEFAULT '',
+            pubdate INTEGER NOT NULL DEFAULT 0,
+            duration INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            file_path TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            first_seen TEXT NOT NULL,
+            last_seen TEXT NOT NULL,
+            downloaded_at TEXT,
+            UNIQUE (watch_id, bvid, cid, page)
+        );
+    """)
+    conn.execute(
+        "INSERT INTO watches (kind, target_id, name, added_at) VALUES ('up', '1', '旧UP', '2026-01-01 00:00:00')")
+    conn.commit()
+    conn.close()
+
+    s = Store(db)
+    try:
+        cols = [r["name"] for r in s._all("PRAGMA table_info(items)")]
+        assert "up_mid" in cols
+        iid = s.add_item(1, "BV1AAAAAAAA1", cid=1, page=1, up_mid=55)
+        assert s.get_item(iid)["up_mid"] == 55
+        assert s.get_watch(1)["name"] == "旧UP"
+    finally:
+        s.close()
+    # 再次打开不重复迁移、数据还在
+    s2 = Store(db)
+    try:
+        assert s2.get_item(1)["up_mid"] == 55
+    finally:
+        s2.close()
 
 
 def test_bvid_known(store):

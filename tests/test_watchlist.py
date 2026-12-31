@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from biliwatch.watchlist import (
@@ -6,6 +8,8 @@ from biliwatch.watchlist import (
     classify_url,
     default_watch_name,
     fetch_all_fav_items,
+    is_pending_baseline,
+    pending_baseline_json,
     resolve_watch_name,
 )
 from helpers import FakeClient
@@ -119,3 +123,24 @@ def test_capture_baseline_empty():
     client = FakeClient()
     assert capture_baseline(client, "up", "1") == {"pubdate": 0, "bvid": ""}
     assert capture_baseline(client, "fav", "7") == {"bvids": []}
+
+
+def test_capture_baseline_fav_incomplete_raises():
+    client = FakeClient()
+    for i in range(5):
+        client.add_fav(7, "BV1%09d" % i)
+    with pytest.raises(WatchError) as ei:
+        capture_baseline(client, "fav", "7", {"fav_page_size": 2, "max_fav_pages": 1})
+    assert "未拉全" in str(ei.value) and "max_fav_pages" in str(ei.value)
+
+
+def test_pending_baseline_helpers():
+    text = pending_baseline_json()
+    assert json.loads(text) == {"pending": True}
+    assert is_pending_baseline(text) is True
+    assert is_pending_baseline("") is False
+    assert is_pending_baseline(None) is False
+    assert is_pending_baseline("not json") is False
+    assert is_pending_baseline('{"pubdate": 0}') is False
+    assert is_pending_baseline('{"bvids": ["BV1"]}') is False
+    assert is_pending_baseline("[]") is False

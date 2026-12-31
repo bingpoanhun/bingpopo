@@ -36,9 +36,17 @@ def test_parser_global_data_dir_before_and_after_subcommand():
     assert a.command == "run" and a.interval is None and a.data_dir is None
     a = p.parse_args(["run", "--interval", "60"])
     assert a.interval == 60
-    a = p.parse_args(["add", "space.bilibili.com/1", "--baseline", "--name", "名字", "--data-dir", "Z"])
-    assert a.url == "space.bilibili.com/1" and a.baseline is True
+    a = p.parse_args(["add", "space.bilibili.com/1", "--backfill", "--name", "名字", "--data-dir", "Z"])
+    assert a.url == "space.bilibili.com/1" and a.backfill is True
     assert a.name == "名字" and a.data_dir == "Z" and a.no_fetch is False
+    a = p.parse_args(["add", "space.bilibili.com/1"])
+    assert a.backfill is False and a.no_fetch is False and a.name is None
+    a = p.parse_args(["index", "--watch", "3", "--data-dir", "I"])
+    assert a.command == "index" and a.watch == 3 and a.data_dir == "I"
+    a = p.parse_args(["index"])
+    assert a.command == "index" and a.watch is None
+    with pytest.raises(SystemExit):  # 旧 --baseline 已移除（默认即基线）
+        p.parse_args(["add", "space.bilibili.com/1", "--baseline"])
 
 
 def test_help_and_version(capsys):
@@ -46,14 +54,19 @@ def test_help_and_version(capsys):
         cli.main(["--help"])
     assert ei.value.code == 0
     out = capsys.readouterr().out
-    for cmd in ("login", "status", "add", "list", "remove", "once", "run", "config"):
+    for cmd in ("login", "status", "add", "list", "remove", "index", "once", "run", "config"):
         assert cmd in out
+    with pytest.raises(SystemExit) as ei:
+        cli.main(["add", "--help"])
+    assert ei.value.code == 0
+    add_help = capsys.readouterr().out
+    assert "--backfill" in add_help and "--baseline" not in add_help and "--no-fetch" in add_help
     code, out, _ = run(capsys)  # 无子命令 → 打印帮助
     assert code == 0 and "usage: bili-watch" in out
     with pytest.raises(SystemExit) as ei:
         cli.main(["--version"])
     assert ei.value.code == 0
-    assert "bili-watch 1.0.0" in capsys.readouterr().out
+    assert "bili-watch 1.1.0" in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------
@@ -79,12 +92,19 @@ def test_add_up_list_remove_roundtrip(monkeypatch, capsys, data_dir):
     code, out, _ = run(capsys, "--data-dir", d, "add", "https://space.bilibili.com/12345/video")
     assert code == 0
     assert "已添加 #1 [UP主] 某UP" in out and "space 12345" in out
+    assert "已把当前可见条目记为已见" in out
+    assert "初始索引：" in out
 
     st = Store(data_dir / "state.db")
     w = st.get_watch(1)
     assert w["kind"] == "up" and w["target_id"] == "12345" and w["name"] == "某UP"
-    assert w["baseline"] == "" and w["enabled"] == 1
+    # 默认把当前可见内容记为基线，不下载旧内容
+    assert json.loads(w["baseline"]) == {"pubdate": 100, "bvid": "BV1AAAAAAAA1"}
+    assert w["enabled"] == 1 and st.count_items(1) == 0
     st.close()
+    index_path = data_dir / "downloads" / "某UP" / "索引.md"
+    assert index_path.is_file()
+    assert "（暂无条目）" in index_path.read_text(encoding="utf-8")
 
     # 重复添加（不同链接形式指向同一 mid）→ 退出码 1
     code, out, _ = run(capsys, "--data-dir", d, "add", "space.bilibili.com/12345")
@@ -129,52 +149,114 @@ def test_add_fav_and_name_resolution(monkeypatch, capsys, data_dir):
 
 def test_add_with_name_and_no_fetch_never_touches_client(monkeypatch, capsys, data_dir):
     def boom(paths):
-        raise AssertionError("--no-fetch 且给了 --name 时不应创建 BiliClient")
+        raise AssertionError("--no-fetch 时不应创建 BiliClient")
 
     monkeypatch.setattr(cli, "make_client", boom)
     code, out, _ = run(capsys, "--data-dir", str(data_dir), "add",
                        "space.bilibili.com/42", "--name", "自定义名字", "--no-fetch")
     assert code == 0 and "自定义名字" in out
+    assert "基线待建立" in out
 
     code, out, _ = run(capsys, "--data-dir", str(data_dir), "add",
                        "space.bilibili.com/43", "--no-fetch")
     assert code == 0 and "UP_43" in out
 
+    # --no-fetch 的 watch 先记「基线待建立」，首次轮询再落基线
+    st = Store(data_dir / "state.db")
+    assert json.loads(st.get_watch(1)["baseline"]) == {"pending": True}
+    assert st.count_items(1) == 0
+    st.close()
 
-def test_add_baseline_records_current_state(monkeypatch, capsys, data_dir):
+
+def test_add_default_records_baseline_without_downloading_history(monkeypatch, capsys, data_dir):
     client = _fake_client()
     client.add_space_video(99, "BV_OLD_1", "旧视频1", created=1000, up="基线UP")
     client.add_space_video(99, "BV_OLD_2", "旧视频2", created=2000, up="基线UP")
     monkeypatch.setattr(cli, "make_client", lambda paths: client)
 
-    code, out, _ = run(capsys, "--data-dir", str(data_dir), "add",
-                       "space.bilibili.com/99", "--baseline")
-    assert code == 0 and "基线" in out and "基线UP" in out
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "add", "space.bilibili.com/99")
+    assert code == 0 and "基线UP" in out and "已把当前可见条目记为已见" in out
     st = Store(data_dir / "state.db")
     w = st.get_watch(1)
     assert json.loads(w["baseline"]) == {"pubdate": 2000, "bvid": "BV_OLD_2"}
     assert st.count_items(1) == 0
     st.close()
 
+    # 默认基线：下一轮扫描不把旧内容入队
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "once", "--scan-only")
+    assert code == 0 and "新入队：0" in out
 
-def test_add_baseline_failure_returns_1(monkeypatch, capsys, data_dir):
+    # 之后的新投稿才入队
+    client.add_space_video(99, "BV_NEW", "新视频", created=3000, up="基线UP")
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "once", "--scan-only")
+    assert code == 0 and "新入队：1" in out and "BV_NEW" in out
+    assert "BV_OLD_1" not in out and "BV_OLD_2" not in out
+
+
+def test_add_backfill_enqueues_current_visible_items(monkeypatch, capsys, data_dir):
+    client = _fake_client()
+    client.add_space_video(99, "BV_OLD_1", "旧视频1", created=1000, up="补下UP")
+    client.add_space_video(99, "BV_OLD_2", "旧视频2", created=2000, up="补下UP")
+    monkeypatch.setattr(cli, "make_client", lambda paths: client)
+
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "add",
+                       "space.bilibili.com/99", "--backfill")
+    assert code == 0 and "--backfill" in out and "补下UP" in out
+    st = Store(data_dir / "state.db")
+    w = st.get_watch(1)
+    assert w["baseline"] == ""  # 不记基线 → 当前可见内容全部按新条目处理
+    st.close()
+
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "once", "--scan-only")
+    assert code == 0 and "新入队：2" in out
+    assert "BV_OLD_1" in out and "BV_OLD_2" in out
+
+
+def test_add_baseline_failure_falls_back_to_pending_baseline(monkeypatch, capsys, data_dir):
     from biliwatch.core import BiliError
 
     class BadClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.ps1_calls = 0
+
         def get_space_videos(self, *a, **k):
             if k.get("ps") == 1:
-                raise BiliError("接口挂了")
+                self.ps1_calls += 1
+                if self.ps1_calls >= 2:  # 第 1 次用于解析 UP 名，第 2 次（抓基线）失败
+                    raise BiliError("接口挂了")
             return super().get_space_videos(*a, **k)
 
     client = BadClient()
     client.add_space_video(99, "BV_OLD_1", "旧视频1", created=1000, up="基线UP")
     monkeypatch.setattr(cli, "make_client", lambda paths: client)
-    code, out, _ = run(capsys, "--data-dir", str(data_dir), "add",
-                       "space.bilibili.com/99", "--baseline")
-    assert code == 1 and "获取基线失败" in out and "接口挂了" in out
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "add", "space.bilibili.com/99")
+    assert code == 0
+    assert "基线待建立" in out and "接口挂了" in out and "基线UP" in out
     st = Store(data_dir / "state.db")
-    assert st.list_watches() == []
+    w = st.get_watch(1)
+    assert json.loads(w["baseline"]) == {"pending": True}
+    assert st.count_items(1) == 0
     st.close()
+
+
+def test_add_fav_default_baseline_captures_bvids(monkeypatch, capsys, data_dir):
+    client = _fake_client()
+    client.fav_titles[777] = "我的收藏夹"
+    client.add_fav(777, "BV_A", "收藏A")
+    client.add_fav(777, "BV_B", "收藏B")
+    monkeypatch.setattr(cli, "make_client", lambda paths: client)
+
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "add",
+                       "https://space.bilibili.com/123/favlist?fid=777")
+    assert code == 0 and "已把当前可见条目记为已见" in out
+    st = Store(data_dir / "state.db")
+    assert set(json.loads(st.get_watch(1)["baseline"])["bvids"]) == {"BV_A", "BV_B"}
+    assert st.count_items(1) == 0
+    st.close()
+
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "once", "--scan-only")
+    assert code == 0 and "新入队：0" in out
 
 
 # --------------------------------------------------------------------------
@@ -246,7 +328,7 @@ def test_once_scan_only_and_dedup_on_second_run(monkeypatch, capsys, data_dir):
     monkeypatch.setattr(cli, "make_client", lambda paths: client)
     d = str(data_dir)
 
-    code, out, _ = run(capsys, "--data-dir", d, "add", "space.bilibili.com/1", "--name", "UP1", "--no-fetch")
+    code, out, _ = run(capsys, "--data-dir", d, "add", "space.bilibili.com/1", "--name", "UP1", "--backfill")
     assert code == 0
 
     code, out, _ = run(capsys, "--data-dir", d, "once", "--scan-only")
@@ -254,6 +336,9 @@ def test_once_scan_only_and_dedup_on_second_run(monkeypatch, capsys, data_dir):
     assert "新入队：2" in out
     assert "+ [UP1] BV1AAAAAAAA1 P1 新视频" in out
     assert "+ [UP1] BV1AAAAAAAA1 P2 新视频" in out
+    # scan-only 也会重写索引（状态：待下）
+    index_text = (data_dir / "downloads" / "UP1" / "索引.md").read_text(encoding="utf-8")
+    assert "待下 2" in index_text
 
     st = Store(data_dir / "state.db")
     rows = st.items_by_watch(1)
@@ -296,6 +381,69 @@ def test_once_reports_poll_error_with_exit_code_1(monkeypatch, capsys, data_dir)
     assert code == 1
     assert "轮询错误" in out and "模拟接口错误" in out
     assert "追更项：1 个（成功扫描 0）" in out
+
+
+def test_once_pending_baseline_establishes_on_first_poll(monkeypatch, capsys, data_dir):
+    client = _fake_client()
+    client.add_space_video(1, "BV_OLD", "旧视频", created=100, up="UP1")
+    monkeypatch.setattr(cli, "make_client", lambda paths: client)
+    d = str(data_dir)
+
+    code, out, _ = run(capsys, "--data-dir", d, "add", "space.bilibili.com/1",
+                       "--name", "UP1", "--no-fetch")
+    assert code == 0 and "基线待建立" in out
+
+    code, out, _ = run(capsys, "--data-dir", d, "once", "--scan-only")
+    assert code == 0 and "新入队：0" in out
+    st = Store(data_dir / "state.db")
+    assert json.loads(st.get_watch(1)["baseline"]) == {"pubdate": 100, "bvid": "BV_OLD"}
+    assert st.count_items(1) == 0
+    st.close()
+
+    # 基线落定后，新视频才入队
+    client.add_space_video(1, "BV_NEW", "新视频", created=200, up="UP1")
+    code, out, _ = run(capsys, "--data-dir", d, "once", "--scan-only")
+    assert code == 0 and "新入队：1" in out and "BV_NEW" in out
+
+
+def test_index_command_rebuilds_all_and_selected(monkeypatch, capsys, data_dir):
+    client = _fake_client()
+    client.add_space_video(1, "BV1AAAAAAAA1", "视频A", created=100, up="UP1")
+    client.add_fav(7, "BV2BBBBBBBB2", "收藏B", pubdate=200)
+    monkeypatch.setattr(cli, "make_client", lambda paths: client)
+    d = str(data_dir)
+    run(capsys, "--data-dir", d, "add", "space.bilibili.com/1", "--name", "UP1", "--backfill")
+    run(capsys, "--data-dir", d, "add", "https://space.bilibili.com/3/favlist?fid=7",
+        "--name", "收藏夹7", "--backfill")
+    code, out, _ = run(capsys, "--data-dir", d, "once", "--scan-only")
+    assert code == 0 and "新入队：2" in out
+
+    up_index = data_dir / "downloads" / "UP1" / "索引.md"
+    fav_index = data_dir / "downloads" / "收藏夹7" / "索引.md"
+    up_index.unlink()
+    fav_index.unlink()
+
+    code, out, _ = run(capsys, "--data-dir", d, "index")
+    assert code == 0 and "已重建索引" in out
+    assert str(up_index) in out and str(fav_index) in out
+    assert up_index.is_file() and fav_index.is_file()
+    text = up_index.read_text(encoding="utf-8")
+    assert "BV1AAAAAAAA1" in text and "待下" in text and "# UP1 · 追更索引" in text
+    assert "BV2BBBBBBBB2" in fav_index.read_text(encoding="utf-8")
+
+    up_index.unlink()
+    fav_index.unlink()
+    code, out, _ = run(capsys, "--data-dir", d, "index", "--watch", "1")
+    assert code == 0 and str(up_index) in out and str(fav_index) not in out
+    assert up_index.is_file() and not fav_index.exists()
+
+    code, out, _ = run(capsys, "--data-dir", d, "index", "--watch", "99")
+    assert code == 1 and "没有 id=99" in out
+
+
+def test_index_command_empty_watches(capsys, data_dir):
+    code, out, _ = run(capsys, "--data-dir", str(data_dir), "index")
+    assert code == 0 and "追更列表为空" in out
 
 
 def test_run_exits_cleanly_on_keyboard_interrupt(monkeypatch, capsys, data_dir):

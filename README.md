@@ -2,7 +2,7 @@
 
 B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
 
-你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。
+你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。下载按「一期一个文件夹」的归档布局落盘，每期带 `info.json` 元数据快照，每个追更项根目录自动维护一份 `索引.md`。
 
 > 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bili-watch 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。v1 只有 CLI，无 GUI。
 
@@ -16,6 +16,7 @@ B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
 | 核心场景 | 我想下载某个视频 | 追更 + 归档（收藏夹被删也留有账本与文件） |
 | 界面 | 桌面 GUI | 命令行（适合常驻后台、计划任务、小主机） |
 | 去重与增量 | 以任务为中心 | SQLite 账本，按 `(watch, bvid, cid, page)` 唯一约束去重；UP 主遇已知即停，收藏夹全量比对 |
+| 归档产物 | 视频文件 | 按年月归档的期目录 + `info.json` 元数据快照 + watch 级 `索引.md` |
 | 失败恢复 | 手动重试 | 失败自动下一轮重试（上限 3 次）；分块断点续传；进程中断自恢复 |
 | 通知 | — | 通用 webhook，每轮汇总 POST JSON |
 | 代码关系 | — | **独立实现**，未复用其代码；部分设计思路参考，故本项目可用 MIT |
@@ -25,12 +26,15 @@ B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
 ## 功能（v1）
 
 - **追更目标**：UP 主空间（`space.bilibili.com/<mid>`）、收藏夹（`.../favlist?fid=<id>`、`.../medialist/detail/ml<id>`）；其他链接明确拒绝并提示。
+- **默认只追新**：`add` 默认把当前可见内容记为「已见」（基线），**不下载历史**；之后的新投稿 / 新收藏才入队。想连当前可见内容一起补下用 `add --backfill`。
 - **轮询**：`once` 单轮；`run` 常驻循环（Ctrl-C / Ctrl-Break 干净退出）。
   - UP 主：按发布时间从新到旧，遇到账本里已有的 bvid 即停；新投稿的**所有分P**都入队。
   - 收藏夹：翻页拉全量；新条目入队；本轮完整拉取成功时，账本里已有但列表里消失的条目标 `deleted`（文件保留）。
 - **下载**：DASH 最高可用画质（可配 qn / 编码）→ 视频+音频多线程分块下载（断点续传）→ ffmpeg 无损封装 mp4/mkv → 弹幕 XML、字幕 SRT、封面原图；默认同时下 2 个条目。
+- **归档布局**：`<downloads>/<watch名>/<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/`；单P 文件名 `{title}.mp4`，多P `P{p:02d} {part}.mp4`；每期目录写 `info.json`。
+- **索引**：每个 watch 根目录一份 `索引.md`（日期 | 标题 | BV | 状态），每次 `once`/`run` 有变化自动重写，`bili-watch index [--watch N]` 可手动重建；`deleted` 条目单列「已消失（本地留底）」区块。
 - **账本**：SQLite（`watches` / `items`），状态 `pending → downloading → done / failed / deleted`，失败下一轮重试，最多 3 次。
-- **命名模板**：`{title}` `{part}` `{p}` `{bvid}` `{up}` `{watch}` `{date}` `{cid}`。
+- **命名模板**：`{title}` `{part}` `{p}` `{bvid}` `{up}` `{watch}` `{date}` `{year}` `{month}` `{day}` `{cid}`（支持 `{p:02d}` 这类格式规范）。
 - **通知**：配置 `notify.webhook_url` 后，每轮有新完成 / 新 deleted 时 POST 一次汇总 JSON；不配置不发。
 - **登录**：`bili-watch login` 终端扫码（附 PNG），Cookie 保存到数据目录；不登录也能追公开内容（收藏夹需要登录）。
 - **日志**：`<data-dir>/logs/bili-watch.log`（滚动）+ 控制台（stderr）。
@@ -55,22 +59,33 @@ Windows 上如果没有 ffmpeg：下载 ffmpeg 解压后把 `ffmpeg.exe` 所在�
 ```bash
 bili-watch login                                   # 扫码登录（可选；收藏夹必需）
 bili-watch status                                  # 登录是否有效、追更项与账本统计
-bili-watch add https://space.bilibili.com/2        # 追一个 UP 主
+bili-watch add https://space.bilibili.com/2        # 追一个 UP 主：当前投稿记为已见，之后有新才下
 bili-watch add "https://space.bilibili.com/12345/favlist?fid=67890"   # 追一个收藏夹
+bili-watch add https://space.bilibili.com/2 --backfill   # 例外：把当前可见内容全部补下
 bili-watch list
 bili-watch once                                    # 扫一轮并下载新条目
 bili-watch run --interval 1200                     # 常驻：每 20 分钟一轮，Ctrl-C 退出
+bili-watch index                                   # 手动重建所有 watch 的 索引.md
 bili-watch remove 1                                # 移除追更项（账本删除，文件保留）
 ```
 
-**关于首次扫描**：直接 `add` 之后第一次 `once` 会把当前可见的条目都当作新条目入队下载（UP 主默认最多看最新 3 页 × 30 条，收藏夹是全部条目）。如果只想追「添加之后的新内容」，用：
+### 默认只追新（基线）
+
+`add <链接>` 会先拉一次当前列表并记成**基线**（UP 主记「最新一条投稿的发布时间」，收藏夹记「当前全部 bvid 集合」）：
+
+- 基线内的内容**不入队、不下载**；
+- 添加之后出现的**新投稿（含其所有分P）/ 新收藏**才入队下载；
+- 收藏夹基线内旧收藏之后被删，也不会进「已消失（本地留底）」（它们从未入账）；
+- 如果添加时网络失败（或用了 `--no-fetch`），watch 以「基线待建立」状态加入：**首次成功轮询时把当时可见内容记为已见（不入队不下载）**，之后照常追新。
+
+想连当前可见内容一起补下（把历史全入队）用：
 
 ```bash
-bili-watch add <链接> --baseline                   # 记录当前已有内容为基线，旧内容不入队、不下载
+bili-watch add <链接> --backfill                   # 不记基线；下一轮 once 把当前可见条目全部入队
 bili-watch once --scan-only                        # 只扫描入账，不下载；可先观察会入队什么
 ```
 
-`add` 默认会联网获取 UP 名 / 收藏夹名作为追更名（同时用作下载子目录名）；`--name 名字` 可自定义，`--no-fetch` 不联网直接用 `--name` 或默认名（`UP_<mid>` / `收藏夹_<media_id>`）。
+`add` 默认会联网获取 UP 名 / 收藏夹名作为追更名（同时用作下载子目录名）；`--name 名字` 可自定义；`--no-fetch` 完全离线（不解析名称、不抓初始列表，基线待首次轮询建立，名称用 `--name` 或默认 `UP_<mid>` / `收藏夹_<media_id>`）。
 
 ### 命令一览
 
@@ -78,9 +93,10 @@ bili-watch once --scan-only                        # 只扫描入账，不下载
 |---|---|
 | `login` | 扫码登录，Cookie 保存到 `<data-dir>/cookies.json` |
 | `status [--json] [--offline]` | 显示登录是否有效、追更项、账本统计 |
-| `add <url> [--name N] [--baseline] [--no-fetch]` | 添加 UP 主空间或收藏夹 |
+| `add <url> [--name N] [--backfill] [--no-fetch]` | 添加 UP 主空间或收藏夹；默认只记基线、不下载历史 |
 | `list [--json]` | 列出追更项 |
 | `remove <id>` | 移除追更项与账本（不删已下载文件） |
+| `index [--watch N]` | 重建 watch 根目录下的 `索引.md`（默认全部，`--watch` 只重建一个） |
 | `once [--scan-only]` | 扫描一轮并下载；有追更项扫描失败时退出码 1（其余项仍会继续处理） |
 | `run [--interval S] [--scan-only]` | 常驻循环；首次立即扫一轮；Ctrl-C / Ctrl-Break 干净退出（退出码 0） |
 | `config` | 显示数据目录与当前生效配置 |
@@ -102,12 +118,106 @@ bili-watch once --scan-only                        # 只扫描入账，不下载
 ```
 <data-dir>/
 ├── config.json     配置（首次运行自动生成默认配置）
-├── cookies.json    登录 Cookie（由 login / 扫码写入，请勿提交或外泄）
+├── cookies.json    登录 Cookie（由 login 写入，请勿提交或外泄）
 ├── state.db        SQLite 账本（watches / items）
-├── downloads/      下载根目录（默认 <data-dir>/downloads/<watch名>/...）
+├── downloads/      下载根目录（默认布局见下）
 └── logs/
     └── bili-watch.log   DEBUG 级滚动日志（2MB × 3）；控制台只显示 INFO 以上
 ```
+
+### 归档布局（默认下载结构）
+
+```
+downloads/
+└── 碧诗/                                      # <watch 名>/
+    ├── 索引.md                                # watch 级索引（自动维护）
+    ├── 2026-07/                               # <YYYY-MM>/（投稿发布月份）
+    │   └── 2026-07-12 帮不帮？ [BV1ujNV6qEXg]/  # <YYYY-MM-DD> <标题> [<bvid>]/
+    │       ├── P01 video_9d99....mp4          # 多P：P{p:02d} {part}.mp4
+    │       ├── P02 video_xxxx....mp4
+    │       ├── info.json                      # 该期元数据快照（多P 时每P 在 pages 数组）
+    │       ├── P01 video_9d99....danmaku.xml  # 弹幕（可选）
+    │       ├── P01 video_9d99....srt          # 字幕（可选）
+    │       └── P01 video_9d99....cover.jpg    # 封面（可选）
+    └── 2026-06/
+        └── 2026-06-01 某个单P视频 [BV1xxxxxxxxx]/
+            ├── 某个单P视频.mp4                # 单P：{title}.mp4
+            ├── info.json
+            └── 某个单P视频.cover.jpg
+```
+
+- 日期全部来自投稿发布时间 `pubdate`（本地时区）；`pubdate` 缺失时退回当前日期。
+- 旧版本/自定义模板下载的文件不会被移动或删除；新布局只影响之后的下载。
+- 修改 `download.template` / `download.filename` 可自定义布局，详见下文。
+
+### 索引.md
+
+每个 watch 根目录自动维护，自由格式 Markdown，固定列为 `日期 | 标题 | BV | 状态`：
+
+```markdown
+# 碧诗 · 追更索引
+
+- 类型：UP主空间（space 2）
+- 追更 ID：1
+- 启用：是
+- 更新时间：2026-12-31 23:59:00
+- 条目：11（已下 10 / 待下 0 / 失败 1 / 已消失 0）
+
+## 条目
+
+| 日期 | 标题 | BV | 状态 |
+| --- | --- | --- | --- |
+| 2026-07-12 | 帮不帮？ · P02 video_xxxx | BV1ujNV6qEXg | 已下 |
+| 2026-07-01 | 新视频 | BV1yyyyyyyyy | 待下 |
+| 2026-06-20 | 失败视频 | BV1zzzzzzzzz | 失败 |
+
+## 已消失（本地留底）
+
+| 日期 | 标题 | BV | 状态 |
+| --- | --- | --- | --- |
+| 2025-12-01 | 被删的收藏 | BV1xxxxxxxxx | 已消失 |
+```
+
+- 状态：`已下`（done）/ `待下`（pending、downloading）/ `失败`（failed）/ `已消失`（deleted，单独区块）。
+- 正常条目按日期倒序；多P条目每P一行，标题后附 `· P{NN} {part}`。
+- 每次 `once` / `run` 里账本有变化（新入队、完成、失败、deleted、中断恢复）就重写对应 watch 的索引；`bili-watch index [--watch N]` 可随时手动重建。
+- `add` 时会先生成一份空索引，让归档目录立即可见。
+
+### info.json（每期文件夹一份）
+
+写入/合并到成品所在目录的 `info.json`。单P 时该页字段同时平铺到顶层；多P 时每页信息在 `pages` 数组里。拿不到的字段不写。
+
+```json
+{
+  "bvid": "BV1ujNV6qEXg",
+  "aid": 123456789,
+  "title": "帮不帮？",
+  "parts": 2,
+  "url": "https://www.bilibili.com/video/BV1ujNV6qEXg",
+  "watch": {"id": 1, "name": "碧诗", "kind": "up"},
+  "up": {"name": "碧诗", "mid": 2},
+  "pubdate": 1783878096,
+  "pubdate_text": "2026-07-12 20:21:36",
+  "cover": "http://i0.hdslb.com/bfs/archive/xxx.jpg",
+  "pages": [
+    {
+      "page": 1, "parts": 2, "cid": 39891898365,
+      "part": "video_9d999842-...", "duration": 11,
+      "url": "https://www.bilibili.com/video/BV1ujNV6qEXg?p=1",
+      "file": "P01 video_9d999842-....mp4",
+      "downloaded_at": "2026-12-31 23:58:10",
+      "fetched_at": "2026-12-31 23:58:10",
+      "stream": {"video": {"quality": 80, "codec": "hevc", "width": 1080, "height": 1920, "fps": 24, "bandwidth": 2340000},
+                 "audio": {"id": 30280, "bandwidth": 89000}},
+      "extras": {"danmaku": "P01 ....danmaku.xml", "subtitle": "P01 ....srt", "cover": "P01 ....cover.jpg"}
+    },
+    {"page": 2, "...": "同结构"}
+  ],
+  "updated_at": "2026-12-31 23:58:12"
+}
+```
+
+单P 时顶层还会平铺 `page / parts / cid / part / duration / url / file / stream / extras / downloaded_at / fetched_at`。已存在成品再次触发下载时也会补齐/刷新 `info.json`。
 
 ---
 
@@ -125,7 +235,8 @@ bili-watch once --scan-only                        # 只扫描入账，不下载
     "codec": "auto",
     "audio_quality": 0,
     "container": "mp4",
-    "template": "{title}",
+    "template": "{year}-{month}/{year}-{month}-{day} {title} [{bvid}]",
+    "filename": "",
     "danmaku": true,
     "subtitle": true,
     "cover": true,
@@ -154,31 +265,51 @@ bili-watch once --scan-only                        # 只扫描入账，不下载
 | `download.codec` | `"auto"` | `auto`（优先 HEVC）/ `avc` / `hevc` / `av1` |
 | `download.audio_quality` | `0` | 音质 id：`0` 最高码率（30280=192K、30232=132K、30216=64K） |
 | `download.container` | `"mp4"` | `mp4` 或 `mkv` |
-| `download.template` | `"{title}"` | 相对 `<下载根>/<watch 名>/` 的命名模板，可含 `/` 分目录 |
+| `download.template` | 归档布局（见上） | 相对 `<下载根>/<watch 名>/` 的**目录模板**，可含 `/` 分多级；空串 = 直接放 watch 根目录 |
+| `download.filename` | `""` | **文件名模板**；留空自动：单P `{title}`，多P `P{p:02d} {part}` |
 | `download.danmaku` / `subtitle` / `cover` | `true` | 是否保存弹幕 XML / 字幕 SRT / 封面原图（与视频同目录同名） |
 | `download.max_retries` | `3` | 下载失败（含需要登录、风控）的最大尝试次数 |
 | `poll.interval` | `1200` | `run` 的默认轮询间隔（秒）；`--interval` 可覆盖 |
 | `poll.space_page_size` | `30` | UP 主投稿列表每页条数 |
 | `poll.max_space_pages` | `3` | UP 主单轮最多翻几页（用于补漏；遇到账本已有的 bvid 即停） |
 | `poll.fav_page_size` | `20` | 收藏夹每页条数 |
-| `poll.max_fav_pages` | `100` | 收藏夹单轮最多翻几页；未拉完时不作 deleted 判定 |
+| `poll.max_fav_pages` | `100` | 收藏夹单轮最多翻几页；未拉完时不作 deleted 判定、也不建立基线 |
 | `poll.page_delay_s` | `0.2` | 展开分P / 翻页之间的礼貌延时（秒） |
 | `notify.webhook_url` | `""` | 通用 webhook 地址；留空不发 |
 
 ### 命名模板
 
-可用变量：`{title}` 视频标题、`{part}` 分P标题、`{p}` 分P序号、`{bvid}`、`{up}` UP 名、`{watch}` 追更名、`{date}` 发布日期（`YYYY-MM-DD`）、`{cid}`。
+模板分两级：
 
-- 每个变量值在代入前会做 Windows 文件名清洗（`\ / : * ? " < > |` → `_`）。
-- 默认模板 `{title}`；**多P视频**若模板里没有 `{p}`/`{part}`，会自动追加 `/{p} {part}`，例如 `downloads/碧诗/帮不帮？/1 xxx.mp4`。
-- 例：`"{date} {up} - {title} [{bvid}]"` → `2026-12-31 某UP - 某标题 [BV1xx].mp4`。
-- 模板中的 `..` 等路径片段会被清洗，不会逃出 `<下载根>/<watch 名>/`。
+1. **`download.template`（目录）**：相对 `<下载根>/<watch 名>/` 的目录路径。默认 `{year}-{month}/{year}-{month}-{day} {title} [{bvid}]`，即 `<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/`。
+2. **`download.filename`（文件名）**：留空自动 —— **单P** `{title}`、**多P** `P{p:02d} {part}`；也可显式指定（所有条目共用）。
+
+可用变量（两级模板都能用）：
+
+| 变量 | 含义 |
+|---|---|
+| `{title}` | 视频标题 |
+| `{part}` | 分P标题 |
+| `{p}` | 分P序号（从 1 起）；可写格式规范，如 `{p:02d}` → `01` |
+| `{bvid}` | BV 号 |
+| `{up}` | UP 名 |
+| `{watch}` | 追更名 |
+| `{date}` | 投稿日期 `YYYY-MM-DD`（= `{year}-{month}-{day}`） |
+| `{year}` | 投稿年份，如 `2026` |
+| `{month}` | 投稿月份（补零），如 `07` |
+| `{day}` | 投稿日（补零），如 `12` |
+| `{cid}` | 分P cid（下载前可能为空） |
+
+- 变量值在代入前会做 Windows 文件名清洗（`\ / : * ? " < > |` → `_`）；模板字面里的非法字符/`..` 也会被清洗，不会逃出 `<下载根>/<watch 名>/`。
+- 例 1（默认）：`{year}-{month}/{year}-{month}-{day} {title} [{bvid}]` + 自动文件名 → `2026-07/2026-07-12 帮不帮？ [BV1ujNV6qEXg]/帮不帮？.mp4`（单P）或 `.../P02 xxx.mp4`（多P）。
+- 例 2：`template="{up}/{year}"`、`filename="{date} - {title}"` → `某UP/2026/2026-07-12 - 标题.mp4`。
+- 例 3：老式扁平布局：`template=""`、`filename="{title}"` → `<watch 名>/<标题>.mp4`。
 
 ### 账本与状态
 
-`watches`：`id / kind(up|fav) / target_id / name / added_at / enabled / baseline / last_poll_at / last_error`。
+`watches`：`id / kind(up|fav) / target_id / name / added_at / enabled / baseline / last_poll_at / last_error`。`baseline` 为 JSON：UP 主 `{"pubdate": N}`、收藏夹 `{"bvids": [...]}`，或 `{"pending": true}` 表示「基线待建立」。
 
-`items`：`watch_id / bvid / cid / page / parts / title / part / up_name / cover / pubdate / duration / status / file_path / error / attempts / first_seen / last_seen / downloaded_at`，唯一约束 `(watch_id, bvid, cid, page)`。
+`items`：`watch_id / bvid / cid / page / parts / title / part / up_name / up_mid / cover / pubdate / duration / status / file_path / error / attempts / first_seen / last_seen / downloaded_at`，唯一约束 `(watch_id, bvid, cid, page)`。
 
 ```
 pending ──> downloading ──> done
@@ -188,8 +319,9 @@ pending ──> downloading ──> done
 ```
 
 - 服务启动 / 每轮开始时，上次进程中断遗留的 `downloading` 会转为 `failed`（`attempts` 不增加）并在本轮重试。
-- 下载时如果成品文件已存在且非空，直接视为成功并补附属文件，不重复下载。
+- 下载时如果成品文件已存在且非空，直接视为成功并补附属文件与 `info.json`，不重复下载。
 - 收藏夹里 `deleted` 的条目如果之后又出现：账本保持 `deleted`（视为已归档，文件还在），不会重新下载。
+- 旧版本 state.db 自动迁移（`items.up_mid` 列）。
 
 ### Webhook
 
@@ -206,14 +338,14 @@ pending ──> downloading ──> done
       "event": "completed", "watch": "某UP", "watch_id": 1,
       "bvid": "BV1xx411c7mD", "cid": 123, "page": 1,
       "title": "新视频", "up": "某UP", "status": "done",
-      "file_path": "C:\\...\\downloads\\某UP\\新视频.mp4",
+      "file_path": "C:\\...\\downloads\\某UP\\2026-12\\2026-12-31 新视频 [BV1xx411c7mD]\\新视频.mp4",
       "time": "2026-12-31 12:00:00"
     },
     {
       "event": "deleted", "watch": "我的收藏夹", "watch_id": 2,
       "bvid": "BV1yy411c7mD", "cid": 456, "page": 1,
       "title": "被删的收藏", "up": "某UP", "status": "deleted",
-      "file_path": "C:\\...\\downloads\\我的收藏夹\\被删的收藏.mp4",
+      "file_path": "C:\\...\\downloads\\我的收藏夹\\2026-11\\...\\被删的收藏.mp4",
       "time": "2026-12-31 12:00:00"
     }
   ],
@@ -230,9 +362,9 @@ pending ──> downloading ──> done
 
 - 只支持 UP 主空间与收藏夹两类目标；单个视频、番剧、合集/列表页、b23.tv 短链会被拒绝并提示。
 - UP 主按「遇到账本已有 bvid 即停」增量：已入库视频**之后新增的分P**不会自动补下。
-- 首次添加后第一轮会把当前可见条目全部入队（UP 主默认最多 3 页）；用 `add --baseline` 或 `once --scan-only` 控制。
-- 收藏夹 deleted 判定只在一轮完整拉取成功时生效（超过 `max_fav_pages` 视为未拉全，本轮不判定）；UP 主不做 deleted 判定。
-- 不删除、不移动本地文件；`remove` 只删账本。
+- 基线只代表添加时刻的列表：`add` 之后新上传的内容才下载；想补下当前可见内容用 `add --backfill`。
+- 收藏夹条目非常多（超过 `poll.max_fav_pages` 页）时：拿不到完整列表 → 不建立基线（保持 `pending`）也不做 deleted 判定；需调大页数上限或 `--backfill`。
+- 不删除、不移动、不改名本地文件；`remove` 只删账本；模板改动只影响之后的新下载，旧布局文件原样保留。
 - 未登录可下公开内容，但画质/收藏夹受账号权限限制；不绕过付费或大会员限制。
 - 通知只有通用 webhook，未内置各 IM 的专用格式。
 
@@ -242,11 +374,11 @@ pending ──> downloading ──> done
 
 ```bash
 pip install -e ".[dev]"
-pytest                      # 102 个测试，全部 mock，不联网
+pytest                      # 130 个测试，全部 mock，不联网
 ```
 
-- 源码：`biliwatch/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别、`scheduler.py` 轮询/下载调度、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
-- 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、收藏夹 deleted 标记、未拉全不误标、重试上限、命名模板、下载流水线、webhook（本地 HTTP 服务）、CLI 参数与各命令。
+- 源码：`biliwatch/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别与基线、`scheduler.py` 轮询/下载调度、`archive.py` 归档布局（`info.json` / `索引.md`）、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
+- 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、默认/待建立基线、收藏夹 deleted 标记、未拉全不误标、重试上限、归档布局与模板、`info.json`、`索引.md` 生成与按需重写、下载流水线、webhook（本地 HTTP 服务）、CLI 参数与各命令。
 
 ---
 

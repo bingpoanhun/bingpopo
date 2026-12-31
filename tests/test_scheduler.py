@@ -426,17 +426,35 @@ def _item(**kw):
     return base
 
 
-def test_output_path_default_single_and_multipart(store, cfg, data_dir):
+def _archive_dir(data_dir, watch_name, title, bvid, pubdate):
+    dt = datetime.datetime.fromtimestamp(pubdate)
+    return (data_dir / "downloads" / watch_name / dt.strftime("%Y-%m")
+            / ("%s %s [%s]" % (dt.strftime("%Y-%m-%d"), title, bvid)))
+
+
+def test_output_path_default_archive_layout(store, cfg, data_dir):
     wid = store.add_watch("up", "1", "测试UP")
     watch = store.get_watch(wid)
     sched = Scheduler(store, cfg, client=FakeClient(), data_dir=data_dir)
+    dt = datetime.datetime.fromtimestamp(1700000000)
 
+    # 单P：<downloads>/<watch>/<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/<标题>.mp4
     single = sched.output_path(watch, _item(title="标题/带:非法?字符"))
-    assert single == data_dir / "downloads" / "测试UP" / "标题_带_非法_字符.mp4"
+    assert single == (data_dir / "downloads" / "测试UP" / dt.strftime("%Y-%m")
+                      / ("%s 标题_带_非法_字符 [BV1AAAAAAAA1]" % dt.strftime("%Y-%m-%d"))
+                      / "标题_带_非法_字符.mp4")
 
-    # 多P：默认模板没有 {p}/{part} → 自动追加 /{p} {part}
+    # 多P：同一期文件夹内 P{p:02d} {part}.mp4
     multi = sched.output_path(watch, _item(title="多P视频", parts=3, page=2, part="第二段"))
-    assert multi == data_dir / "downloads" / "测试UP" / "多P视频" / "2 第二段.mp4"
+    assert multi == _archive_dir(data_dir, "测试UP", "多P视频", "BV1AAAAAAAA1", 1700000000) / "P02 第二段.mp4"
+    multi1 = sched.output_path(watch, _item(title="多P视频", parts=3, page=1, part="第一段"))
+    assert multi1.parent == multi.parent
+    assert multi1.name == "P01 第一段.mp4"
+
+    # 三个时间占位符来自 pubdate（本地时间）
+    assert sched._template_ctx(watch, _item())["year"] == dt.strftime("%Y")
+    assert sched._template_ctx(watch, _item())["month"] == dt.strftime("%m")
+    assert sched._template_ctx(watch, _item())["day"] == dt.strftime("%d")
 
 
 def test_output_path_custom_template_and_safety(store, cfg, data_dir):
@@ -447,7 +465,8 @@ def test_output_path_custom_template_and_safety(store, cfg, data_dir):
     cfg["download"]["template"] = "{date} {up} - {title} [{bvid}]"
     date = datetime.datetime.fromtimestamp(1700000000).strftime("%Y-%m-%d")
     p = sched.output_path(watch, _item(title="标题", up_name="某UP"))
-    assert p == data_dir / "downloads" / "测试UP" / ("%s 某UP - 标题 [BV1AAAAAAAA1].mp4" % date)
+    assert p == (data_dir / "downloads" / "测试UP" / ("%s 某UP - 标题 [BV1AAAAAAAA1]" % date)
+                 / "标题.mp4")
 
     # 模板里的 .. / 绝对路径片段不会逃出 watch 目录
     cfg["download"]["template"] = "../../{title}"
@@ -455,11 +474,27 @@ def test_output_path_custom_template_and_safety(store, cfg, data_dir):
     root = (data_dir / "downloads" / "测试UP").resolve()
     assert str(p2.resolve()).startswith(str(root))
 
-    # 容器 mkv
+    # 容器 mkv：默认文件名仍是 {title}
     cfg["download"]["template"] = "{bvid}"
     cfg["download"]["container"] = "mkv"
     p3 = sched.output_path(watch, _item())
-    assert p3.name == "BV1AAAAAAAA1.mkv"
+    assert p3.parent == data_dir / "downloads" / "测试UP" / "BV1AAAAAAAA1"
+    assert p3.name == "标题.mkv"
+
+    # 显式 filename 模板 + 格式化占位符 {p:02d} + {year}/{month}/{day}
+    cfg["download"]["template"] = "{year}/{month}"
+    cfg["download"]["filename"] = "{day}-P{p:02d} {title}"
+    cfg["download"]["container"] = "mp4"
+    dt = datetime.datetime.fromtimestamp(1700000000)
+    p4 = sched.output_path(watch, _item(title="标题", parts=2, page=3, part="x"))
+    assert p4 == (data_dir / "downloads" / "测试UP" / dt.strftime("%Y") / dt.strftime("%m")
+                  / ("%s-P03 标题.mp4" % dt.strftime("%d")))
+
+    # 空 template = 直接放在 watch 根目录
+    cfg["download"]["template"] = ""
+    cfg["download"]["filename"] = ""
+    p5 = sched.output_path(watch, _item(title="标题"))
+    assert p5 == data_dir / "downloads" / "测试UP" / "标题.mp4"
 
 
 class StreamClient(FakeClient):
@@ -514,8 +549,8 @@ def test_download_item_pipeline_with_fake_streams(store, cfg, data_dir, monkeypa
     wid = store.add_watch("up", "1", "测试UP")
     watch = store.get_watch(wid)
     iid = store.add_item(wid, "BV1AAAAAAAA1", cid=0, page=1, title="标题",
-                         part="标题", up_name="某UP", cover="http://c/cover.jpg",
-                         pubdate=1700000000)
+                         part="标题", up_name="某UP", up_mid=1, aid=12345,
+                         cover="http://c/cover.jpg", pubdate=1700000000, duration=60)
     cfg["download"]["quality"] = 80
     cfg["download"]["codec"] = "avc"
     client = StreamClient()
@@ -536,16 +571,19 @@ def test_download_item_pipeline_with_fake_streams(store, cfg, data_dir, monkeypa
 
     item = store.get_item(iid)
     out = sched.download_item(watch, item)
+    folder = _archive_dir(data_dir, "测试UP", "标题", "BV1AAAAAAAA1", 1700000000)
 
+    # 归档布局：.../<YYYY-MM>/<YYYY-MM-DD> 标题 [BV]/标题.mp4
+    assert Path(out) == folder / "标题.mp4"
     # cid 从 pagelist 补全并写回账本
-    assert client.pagelist_calls == ["BV1AAAAAAAA1"]
-    assert store.get_item(iid)["cid"] != 0
-    assert client.stream_calls == [("BV1AAAAAAAA1", store.get_item(iid)["cid"])]
+    cid = store.get_item(iid)["cid"]
+    assert client.pagelist_calls == ["BV1AAAAAAAA1"] and cid != 0
+    assert client.stream_calls == [("BV1AAAAAAAA1", cid)]
     # 选流：qn=80 里优先 avc；音频取最高码率 30280
     assert [u for u, _ in client.downloads] == ["http://v/avc-80", "http://a/192"]
     assert len(merge_calls) == 1
     assert merge_calls[0]["audio"] is not None
-    assert merge_calls[0]["out"] == out == str(data_dir / "downloads" / "测试UP" / "标题.mp4")
+    assert merge_calls[0]["out"] == out
     assert Path(out).read_bytes() == b"merged"
     # 临时流文件已清理
     assert not Path(out + ".video.m4s").exists()
@@ -555,15 +593,49 @@ def test_download_item_pipeline_with_fake_streams(store, cfg, data_dir, monkeypa
     assert Path(stem + ".danmaku.xml").is_file()
     assert Path(stem + ".srt").is_file()
     assert Path(stem + ".cover.jpg").is_file()
-    assert ("danmaku", store.get_item(iid)["cid"]) in client.extras
+    assert ("danmaku", cid) in client.extras
 
-    # 成品已存在时再次下载：不重新取流/下载，直接复用并补附属文件
+    # info.json：单P 时页字段平铺到顶层，同时保留 pages 数组
+    info_path = folder / "info.json"
+    assert info_path.is_file()
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    assert info["bvid"] == "BV1AAAAAAAA1"
+    assert info["aid"] == 12345
+    assert info["cid"] == cid
+    assert info["page"] == 1 and info["parts"] == 1
+    assert info["part"] == "标题" and info["title"] == "标题"
+    assert info["up"] == {"name": "某UP", "mid": 1}
+    assert info["watch"] == {"id": wid, "name": "测试UP", "kind": "up"}
+    assert info["url"] == "https://www.bilibili.com/video/BV1AAAAAAAA1"
+    assert info["pubdate"] == 1700000000 and info["pubdate_text"]
+    assert info["duration"] == 60
+    assert info["file"] == "标题.mp4"
+    assert info["downloaded_at"] and info["fetched_at"] and info["updated_at"]
+    assert info["stream"]["video"]["quality"] == 80
+    assert info["stream"]["video"]["codec"] == "avc"
+    assert info["stream"]["audio"]["id"] == 30280
+    assert info["extras"] == {"danmaku": "标题.danmaku.xml",
+                              "subtitle": "标题.srt",
+                              "cover": "标题.cover.jpg"}
+    assert len(info["pages"]) == 1 and info["pages"][0]["cid"] == cid
+    assert info["cover"] == "http://c/cover.jpg"
+
+    # 成品已存在时再次下载：不重新取流/下载，直接复用并补齐 info.json
     n_dl, n_stream = len(client.downloads), len(client.stream_calls)
     res = sched.run_round()
     assert len(res.completed) == 1
     assert len(client.downloads) == n_dl
     assert len(client.stream_calls) == n_stream
     assert store.get_item(iid)["status"] == "done"
+    # 本轮账本有变化 → 重写了 watch 根目录的 索引.md
+    index_path = data_dir / "downloads" / "测试UP" / "索引.md"
+    assert index_path.is_file()
+    index_text = index_path.read_text(encoding="utf-8")
+    assert "# 测试UP · 追更索引" in index_text
+    assert "| 日期 | 标题 | BV | 状态 |" in index_text
+    assert "| %s | 标题 | BV1AAAAAAAA1 | 已下 |" % datetime.datetime.fromtimestamp(
+        1700000000).strftime("%Y-%m-%d") in index_text
+    assert "已消失（本地留底）" in index_text
 
 
 def test_download_item_durl_fallback(store, cfg, data_dir, monkeypatch):
@@ -603,3 +675,184 @@ def test_download_item_no_stream_raises(store, cfg, data_dir):
     with pytest.raises(BiliError) as ei:
         sched.download_item(watch, store.get_item(iid))
     assert "没有可用的视频流" in str(ei.value)
+
+
+# --------------------------------------------------------------------------
+# 默认基线（pending）与索引.md / info.json
+# --------------------------------------------------------------------------
+
+def test_up_pending_baseline_first_poll_records_and_enqueues_nothing(store, cfg, data_dir):
+    client = FakeClient()
+    client.add_space_video(1, "BV_OLD1", "旧1", created=100)
+    client.add_space_video(1, "BV_OLD2", "旧2", created=200)
+    wid = store.add_watch("up", "1", "测试UP", baseline=json.dumps({"pending": True}))
+    sched, _captured, dl = build_scheduler(store, cfg, client, data_dir)
+
+    res = sched.run_round()
+    assert res.enqueued == 0 and dl.calls == []
+    assert store.count_items(wid) == 0
+    baseline = json.loads(store.get_watch(wid)["baseline"])
+    assert baseline == {"pubdate": 200, "bvid": "BV_OLD2"}
+
+    # 基线建立后，新投稿才入队
+    client.add_space_video(1, "BV_NEW", "新视频", created=300)
+    res2 = sched.run_round()
+    assert [r["bvid"] for r in res2.new_items] == ["BV_NEW"]
+    assert [r["bvid"] for r in res2.completed] == ["BV_NEW"]
+
+
+def test_up_pending_baseline_empty_channel_then_first_video_is_new(store, cfg, data_dir):
+    client = FakeClient()
+    wid = store.add_watch("up", "1", "新UP", baseline=json.dumps({"pending": True}))
+    sched, _captured, _dl = build_scheduler(store, cfg, client, data_dir)
+    res = sched.run_round()
+    assert res.enqueued == 0
+    assert json.loads(store.get_watch(wid)["baseline"]) == {"pubdate": 0, "bvid": ""}
+
+    client.add_space_video(1, "BV_FIRST", "首个投稿", created=500)
+    res2 = sched.run_round()
+    assert [r["bvid"] for r in res2.new_items] == ["BV_FIRST"]
+
+
+def test_fav_pending_baseline_records_bvids_no_download(store, cfg, data_dir):
+    client = FakeClient()
+    client.add_fav(7, "BV_A", "旧A")
+    client.add_fav(7, "BV_B", "旧B")
+    wid = store.add_watch("fav", "7", "收藏夹", baseline=json.dumps({"pending": True}))
+    sched, _captured, dl = build_scheduler(store, cfg, client, data_dir)
+
+    res = sched.run_round()
+    assert res.enqueued == 0 and dl.calls == [] and store.count_items(wid) == 0
+    baseline = json.loads(store.get_watch(wid)["baseline"])
+    assert set(baseline["bvids"]) == {"BV_A", "BV_B"}
+
+    client.add_fav(7, "BV_C", "新C")
+    res2 = sched.run_round()
+    assert [r["bvid"] for r in res2.new_items] == ["BV_C"]
+    # 基线里的旧收藏不会被当作新条目
+    assert all(r["bvid"] != "BV_A" for r in res2.new_items)
+
+
+def test_fav_pending_baseline_incomplete_stays_pending(store, cfg, data_dir):
+    client = FakeClient()
+    for i in range(3):
+        client.add_fav(7, "BV_%d" % i)
+    cfg["poll"]["fav_page_size"] = 1
+    cfg["poll"]["max_fav_pages"] = 1
+    wid = store.add_watch("fav", "7", "收藏夹", baseline=json.dumps({"pending": True}))
+    sched, _captured, _dl = build_scheduler(store, cfg, client, data_dir)
+
+    res = sched.run_round()
+    assert res.enqueued == 0 and store.count_items(wid) == 0
+    assert json.loads(store.get_watch(wid)["baseline"]) == {"pending": True}
+
+    cfg["poll"]["max_fav_pages"] = 10
+    res2 = sched.run_round()
+    assert res2.enqueued == 0 and store.count_items(wid) == 0
+    assert len(json.loads(store.get_watch(wid)["baseline"])["bvids"]) == 3
+
+
+def test_index_written_only_when_round_changes_something(store, cfg, data_dir, monkeypatch):
+    from biliwatch import archive
+
+    calls = []
+    orig = archive.write_index
+
+    def spy(watch, items, root, now=None):
+        calls.append((watch["id"], len(items)))
+        return orig(watch, items, root, now=now)
+
+    monkeypatch.setattr(archive, "write_index", spy)
+    client = FakeClient()
+    client.add_space_video(1, "BV_A", "视频A", created=100)
+    wid = store.add_watch("up", "1", "测试UP")
+    sched, _captured, _dl = build_scheduler(store, cfg, client, data_dir)
+
+    res1 = sched.run_round()   # 新入队 + 下载完成 → 有变化
+    assert res1.changed_watches == {wid}
+    assert calls == [(wid, 1)]
+    index_path = data_dir / "downloads" / "测试UP" / "索引.md"
+    assert index_path.is_file()
+
+    res2 = sched.run_round()   # 无变化 → 不重写
+    assert res2.changed_watches == set()
+    assert len(calls) == 1
+
+    client.add_space_video(1, "BV_B", "视频B", created=200)
+    sched.run_round()
+    assert calls[-1] == (wid, 2)
+    assert len(calls) == 2
+
+
+def test_index_lists_deleted_in_separate_section(store, cfg, data_dir):
+    client = FakeClient()
+    client.add_fav(7, "BV_KEEP", "留下的", pubdate=2000)
+    client.add_fav(7, "BV_GONE", "被删的", pubdate=1000)
+    store.add_watch("fav", "7", "我的收藏")
+    sched, _captured, _dl = build_scheduler(store, cfg, client, data_dir)
+    sched.run_round()
+
+    client.favs[7] = [x for x in client.favs[7] if x["bvid"] != "BV_GONE"]
+    res = sched.run_round()
+    assert [r["bvid"] for r in res.deleted] == ["BV_GONE"]
+
+    text = (data_dir / "downloads" / "我的收藏" / "索引.md").read_text(encoding="utf-8")
+    active_part, gone_part = text.split("## 已消失（本地留底）", 1)
+    assert "| BV_KEEP | 已下 |" in active_part
+    assert "BV_GONE" not in active_part
+    assert "| BV_GONE | 已消失 |" in gone_part
+    assert "已消失 1" in text
+
+
+def test_scan_only_writes_index_with_pending_items(store, cfg, data_dir):
+    client = FakeClient()
+    client.add_space_video(1, "BV1AAAAAAAA1", "待下视频", created=100, pages=2)
+    store.add_watch("up", "1", "测试UP")
+    sched, _captured, dl = build_scheduler(store, cfg, client, data_dir)
+
+    res = sched.run_round(scan_only=True)
+    assert res.enqueued == 2 and dl.calls == []
+    text = (data_dir / "downloads" / "测试UP" / "索引.md").read_text(encoding="utf-8")
+    assert "| 日期 | 标题 | BV | 状态 |" in text
+    assert "待下 2" in text
+    assert text.count("| 待下 |") == 2
+    assert "BV1AAAAAAAA1" in text
+    assert "P01" in text and "P02" in text
+
+
+def test_multipart_download_merges_info_pages(store, cfg, data_dir, monkeypatch):
+    wid = store.add_watch("up", "1", "测试UP")
+    watch = store.get_watch(wid)
+    i1 = store.add_item(wid, "BV1AAAAAAAA1", cid=11, page=1, parts=2, title="两P视频",
+                        part="第一段", up_name="某UP", up_mid=1, aid=42,
+                        pubdate=1700000000, duration=30)
+    i2 = store.add_item(wid, "BV1AAAAAAAA1", cid=22, page=2, parts=2, title="两P视频",
+                        part="第二段", up_name="某UP", up_mid=1, aid=42,
+                        pubdate=1700000000, duration=40)
+    client = StreamClient()
+
+    def fake_merge(video_path, audio_path, out_path, container="mp4", extra_inputs=None):
+        Path(out_path).write_bytes(b"merged")
+        return True, "ok"
+
+    monkeypatch.setattr(BiliClient, "merge", staticmethod(fake_merge))
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+
+    out1 = sched.download_item(watch, store.get_item(i1))
+    out2 = sched.download_item(watch, store.get_item(i2))
+    folder = _archive_dir(data_dir, "测试UP", "两P视频", "BV1AAAAAAAA1", 1700000000)
+    assert Path(out1) == folder / "P01 第一段.mp4"
+    assert Path(out2) == folder / "P02 第二段.mp4"
+    assert Path(out1).is_file() and Path(out2).is_file()
+    # 两P 共处同一期文件夹，info.json 合并 pages
+    assert out1 != out2
+    info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert info["bvid"] == "BV1AAAAAAAA1" and info["parts"] == 2
+    assert "cid" not in info            # 多P 不平铺页字段
+    assert [p["page"] for p in info["pages"]] == [1, 2]
+    assert [p["cid"] for p in info["pages"]] == [11, 22]
+    assert [p["file"] for p in info["pages"]] == ["P01 第一段.mp4", "P02 第二段.mp4"]
+    assert info["pages"][0]["url"].endswith("?p=1")
+    assert info["pages"][1]["url"].endswith("?p=2")
+    assert info["pages"][1]["part"] == "第二段"
+    assert info["pages"][1]["duration"] == 40

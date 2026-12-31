@@ -11,7 +11,7 @@ import sys
 import time
 import unicodedata
 
-from . import __version__, qr
+from . import __version__, archive, qr
 from .config import ConfigError, Paths, load_config, resolve_data_dir
 from .core import BiliClient
 from .scheduler import Scheduler
@@ -22,6 +22,7 @@ from .watchlist import (
     capture_baseline,
     classify_url,
     default_watch_name,
+    pending_baseline_json,
     resolve_watch_name,
 )
 
@@ -249,36 +250,85 @@ def cmd_add(args, paths: Paths, cfg, store: Store) -> int:
         return 1
 
     name = (args.name or "").strip() or None
-    baseline = ""
     client = None
-    if (not name and not args.no_fetch) or args.baseline:
+    need_name = not name and not args.no_fetch
+    need_baseline = not args.backfill and not args.no_fetch
+    if need_name or need_baseline:
         client = make_client(paths)
-    if not name and not args.no_fetch:
+    if need_name:
         name = resolve_watch_name(client, kind, target)
-    if args.baseline:
-        try:
-            baseline = json.dumps(
-                capture_baseline(client, kind, target, cfg.get("poll")),
-                ensure_ascii=False)
-        except Exception as e:
-            print("获取基线失败：%s" % e)
-            return 1
     if not name:
         name = default_watch_name(kind, target)
+
+    # 默认：把当前可见条目记为基线（只追之后的新内容）；--backfill：不记基线，下一轮全量入队
+    baseline = ""
+    baseline_state = "backfill"   # backfill / ok / pending
+    baseline_warning = ""
+    if not args.backfill:
+        if args.no_fetch:
+            baseline = pending_baseline_json()
+            baseline_state = "pending"
+        else:
+            try:
+                baseline = json.dumps(
+                    capture_baseline(client, kind, target, cfg.get("poll")),
+                    ensure_ascii=False)
+                baseline_state = "ok"
+            except Exception as e:
+                baseline = pending_baseline_json()
+                baseline_state = "pending"
+                baseline_warning = str(e)
 
     try:
         wid = store.add_watch(kind, target, name, baseline=baseline)
     except DuplicateWatch as e:
         print("已在追更列表中：#%d" % e.existing_id)
         return 1
-    print("已添加 #%d [%s] %s（目标 %s %s）%s" % (
-        wid, KIND_TEXT[kind], name, "space" if kind == "up" else "fav", target,
-        "，已记录基线（只追更之后的新内容）" if baseline else ""))
-    if baseline:
-        print("提示：基线只代表添加时刻的列表；之后的新投稿 / 新收藏会正常入队下载。")
+
+    watch = store.get_watch(wid)
+    idx = None
+    try:
+        root = archive.watch_root(archive.downloads_root(paths.root, cfg), watch)
+        idx = archive.write_index(watch, [], root)
+    except Exception as e:
+        log.debug("初始化索引失败：%s", e)
+
+    target_text = "%s %s" % ("space" if kind == "up" else "fav", target)
+    if baseline_state == "backfill":
+        print("已添加 #%d [%s] %s（目标 %s）；--backfill：下一轮 `bili-watch once` 会把当前可见条目全部入队下载。"
+              % (wid, KIND_TEXT[kind], name, target_text))
+    elif baseline_state == "ok":
+        print("已添加 #%d [%s] %s（目标 %s）；已把当前可见条目记为已见，之后的新投稿 / 新收藏才会入队下载。"
+              % (wid, KIND_TEXT[kind], name, target_text))
     else:
-        print("提示：下一轮 `bili-watch once` 会把当前可见条目都当作新条目入队下载；"
-              "只想追更新内容请改用 `add --baseline`。")
+        print("已添加 #%d [%s] %s（目标 %s）；基线待建立：首次成功轮询时把当时可见内容记为已见（不入队不下载）。"
+              % (wid, KIND_TEXT[kind], name, target_text))
+        if baseline_warning:
+            print("提示：暂时无法获取当前列表（%s），已按“基线待建立”处理。" % baseline_warning)
+    if idx is not None:
+        print("初始索引：%s" % idx)
+    if baseline_state == "backfill":
+        print("提示：只想追添加之后的新内容，去掉 --backfill 重新添加即可（默认只记基线）。")
+    return 0
+
+
+def cmd_index(args, paths: Paths, cfg, store: Store) -> int:
+    root = archive.downloads_root(paths.root, cfg)
+    if args.watch is not None:
+        w = store.get_watch(args.watch)
+        if not w:
+            print("没有 id=%d 的追更项" % args.watch)
+            return 1
+        watches = [w]
+    else:
+        watches = store.list_watches()
+    if not watches:
+        print("追更列表为空，没有可生成的索引。")
+        return 0
+    for w in watches:
+        items = store.items_by_watch(w["id"])
+        path = archive.write_index(w, items, archive.watch_root(root, w))
+        print("已重建索引：%s（%d 条条目）" % (path, len(items)))
     return 0
 
 
@@ -463,12 +513,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--offline", action="store_true", help="不联网校验 Cookie")
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("add", parents=[data_parent], help="添加 UP 主空间或收藏夹")
+    p = sub.add_parser("add", parents=[data_parent],
+                       help="添加 UP 主空间或收藏夹（默认只记当前可见内容为已见，之后有新才下）")
     p.add_argument("url", help="space.bilibili.com/<mid> 或 .../favlist?fid=<id> 或 .../medialist/detail/ml<id>")
     p.add_argument("--name", help="自定义追更名（同时用作下载子目录名）")
-    p.add_argument("--baseline", action="store_true",
-                   help="把当前已有内容记为基线，只追更之后的新内容（不下载旧内容）")
-    p.add_argument("--no-fetch", action="store_true", help="不联网获取名称，直接用默认名/--name")
+    p.add_argument("--backfill", action="store_true",
+                   help="把当前可见条目全部入队补下（默认只把当前可见内容记为基线，之后有新才下）")
+    p.add_argument("--no-fetch", action="store_true",
+                   help="不联网：不解析名称、不抓初始列表；首次轮询时自动把当时可见内容记为基线")
     p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("list", parents=[data_parent], help="列出追更项")
@@ -479,6 +531,12 @@ def build_parser() -> argparse.ArgumentParser:
                        help="移除追更项（删除账本，不删已下载文件）")
     p.add_argument("id", type=int, help="追更项 ID")
     p.set_defaults(func=cmd_remove)
+
+    p = sub.add_parser("index", parents=[data_parent],
+                       help="重建 watch 根目录下的 索引.md（每次 once/run 有变化会自动重写）")
+    p.add_argument("--watch", type=int, default=None, metavar="N",
+                   help="只重建指定追更项 ID 的索引（默认重建全部）")
+    p.set_defaults(func=cmd_index)
 
     p = sub.add_parser("once", parents=[data_parent], help="扫描一轮并下载本轮新条目")
     p.add_argument("--scan-only", action="store_true", help="只扫描入账，不下载")
