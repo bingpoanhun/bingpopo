@@ -1,0 +1,194 @@
+import pytest
+
+from biliwatch.store import DuplicateWatch, Store
+
+
+def _watch(store, kind="up", target="1", name="测试UP", baseline=""):
+    return store.add_watch(kind, target, name, baseline=baseline)
+
+
+def test_add_watch_and_get(store):
+    wid = _watch(store, baseline='{"pubdate": 1}')
+    w = store.get_watch(wid)
+    assert w["kind"] == "up" and w["target_id"] == "1" and w["name"] == "测试UP"
+    assert w["enabled"] == 1 and w["baseline"] == '{"pubdate": 1}'
+    assert w["added_at"] and w["last_poll_at"] == ""
+    assert store.get_watch_by_target("up", "1")["id"] == wid
+    assert store.get_watch_by_target("up", 1)["id"] == wid  # target_id 按字符串比较
+    assert store.get_watch_by_target("fav", "1") is None
+    assert store.get_watch(9999) is None
+
+
+def test_add_watch_duplicate_raises_with_existing_id(store):
+    wid = _watch(store, "fav", "777", "收藏")
+    with pytest.raises(DuplicateWatch) as ei:
+        store.add_watch("fav", "777", "换个名字")
+    assert ei.value.existing_id == wid
+    # 同 target_id 不同类型不算重复
+    assert _watch(store, "up", "777", "UP777") != wid
+
+
+def test_add_watch_rejects_unknown_kind(store):
+    with pytest.raises(ValueError):
+        store.add_watch("video", "1", "x")
+
+
+def test_list_watches_and_toggle(store):
+    a = _watch(store, "up", "1", "A")
+    b = _watch(store, "fav", "2", "B")
+    store.set_watch_enabled(b, False)
+    assert [w["id"] for w in store.list_watches()] == [a, b]
+    assert [w["id"] for w in store.list_watches(enabled_only=True)] == [a]
+    store.set_watch_enabled(b, True)
+    assert len(store.list_watches(enabled_only=True)) == 2
+
+
+def test_mark_watch_polled(store):
+    wid = _watch(store)
+    store.mark_watch_polled(wid, error="boom")
+    w = store.get_watch(wid)
+    assert w["last_poll_at"] and w["last_error"] == "boom"
+    store.mark_watch_polled(wid, error="")
+    assert store.get_watch(wid)["last_error"] == ""
+
+
+def test_remove_watch_cascades_items(store):
+    wid = _watch(store)
+    store.add_item(wid, "BV1AAAAAAAA1", cid=1, page=1, title="t")
+    store.add_item(wid, "BV1AAAAAAAA1", cid=2, page=2, title="t")
+    assert store.count_items(wid) == 2
+    assert store.remove_watch(wid) is True
+    assert store.count_items(wid) == 0
+    assert store.items_to_download(3) == []
+    assert store.remove_watch(wid) is False
+
+
+def test_add_item_dedupe_by_watch_bvid_cid_page(store):
+    wid = _watch(store)
+    assert store.add_item(wid, "BV1AAAAAAAA1", cid=11, page=1, title="t") is not None
+    # 完全相同 → 忽略
+    assert store.add_item(wid, "BV1AAAAAAAA1", cid=11, page=1, title="t2") is None
+    # 同 bvid 同 page 但 cid 不同（极端情况）→ 也是新行（唯一键含 cid）
+    assert store.add_item(wid, "BV1AAAAAAAA1", cid=99, page=1, title="t") is not None
+    # 同 bvid 不同 page → 新行
+    assert store.add_item(wid, "BV1AAAAAAAA1", cid=12, page=2, title="t") is not None
+    # 不同 watch 同 bvid → 新行
+    wid2 = _watch(store, "up", "2", "另一个UP")
+    assert store.add_item(wid2, "BV1AAAAAAAA1", cid=11, page=1, title="t") is not None
+    assert store.count_items(wid) == 3
+    assert store.count_items(wid2) == 1
+
+
+def test_add_item_defaults_and_fields(store):
+    wid = _watch(store)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=11, page=2, parts=3, title="标题",
+                         part="第二P", up_name="UP", cover="http://c", pubdate=123,
+                         duration=60, aid=99)
+    row = store.get_item(iid)
+    assert row["status"] == "pending" and row["attempts"] == 0 and row["file_path"] == ""
+    assert row["parts"] == 3 and row["part"] == "第二P" and row["aid"] == 99
+    assert row["watch_name"] == "测试UP" and row["watch_kind"] == "up"
+    assert row["first_seen"] and row["last_seen"] and row["downloaded_at"] is None
+
+
+def test_bvid_known(store):
+    wid = _watch(store)
+    assert store.bvid_known(wid, "BV1AAAAAAAA1") is False
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=1, page=1)
+    assert store.bvid_known(wid, "BV1AAAAAAAA1") is True
+    store.mark_done(iid, "/tmp/x.mp4")
+    assert store.bvid_known(wid, "BV1AAAAAAAA1") is True
+    other = _watch(store, "up", "2", "B")
+    assert store.bvid_known(other, "BV1AAAAAAAA1") is False
+
+
+def test_download_selection_and_retry_limit(store):
+    wid = _watch(store)
+    p = store.add_item(wid, "BV_PENDING", cid=1, page=1)
+    f = store.add_item(wid, "BV_FAILED", cid=2, page=1)
+    d = store.add_item(wid, "BV_DONE", cid=3, page=1)
+    x = store.add_item(wid, "BV_DELETED", cid=4, page=1)
+    dl = store.add_item(wid, "BV_DOWNLOADING", cid=5, page=1)
+    store.mark_done(d, "/a.mp4")
+    store.mark_deleted(x)
+    store.mark_downloading(dl)
+    assert [r["id"] for r in store.items_to_download(3)] == [p, f]  # downloading 不会被选中
+
+    # failed 每轮 +1；attempts 到 3 后不再被选中
+    assert store.mark_failed(f, "第一次失败") == 1
+    row = store.get_item(f)
+    assert row["status"] == "failed" and row["error"] == "第一次失败"
+    assert [r["id"] for r in store.items_to_download(3)] == [p, f]
+    assert store.mark_failed(f, "第二次失败") == 2
+    assert [r["id"] for r in store.items_to_download(3)] == [p, f]
+    assert store.mark_failed(f, "第三次失败") == 3
+    assert [r["id"] for r in store.items_to_download(3)] == [p]
+    assert store.get_item(f)["status"] == "failed"  # 仍为 failed，不再重试
+
+
+def test_mark_done_clears_error_and_sets_time(store):
+    wid = _watch(store)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=1, page=1)
+    store.mark_failed(iid, "err")
+    store.mark_done(iid, "/x/y.mp4")
+    row = store.get_item(iid)
+    assert row["status"] == "done" and row["error"] == ""
+    assert row["file_path"] == "/x/y.mp4" and row["downloaded_at"]
+    assert store.items_to_download(3) == []
+
+
+def test_mark_deleted_keeps_file_and_is_idempotent(store):
+    wid = _watch(store, "fav", "7", "收藏夹")
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=1, page=1, title="t")
+    store.mark_done(iid, "/downloads/a.mp4")
+    assert store.mark_deleted(iid) is True
+    row = store.get_item(iid)
+    assert row["status"] == "deleted"
+    assert row["file_path"] == "/downloads/a.mp4"
+    assert row["downloaded_at"]
+    assert store.mark_deleted(iid) is False  # 幂等
+    assert store.items_to_download(3) == []
+
+
+def test_recover_interrupted(store):
+    wid = _watch(store)
+    a = store.add_item(wid, "BV1AAAAAAAA1", cid=1, page=1)
+    b = store.add_item(wid, "BV1BBBBBBBB2", cid=2, page=1)
+    store.mark_downloading(a)
+    store.mark_downloading(b)
+    assert store.recover_interrupted() == 2
+    assert store.get_item(a)["status"] == "failed"
+    assert store.get_item(a)["error"] == "上次运行中断"
+    assert store.get_item(a)["attempts"] == 0
+    assert store.recover_interrupted() == 0
+
+
+def test_stats_and_counts(store):
+    w1 = _watch(store, "up", "1", "A")
+    w2 = _watch(store, "fav", "2", "B")
+    a = store.add_item(w1, "BV1AAAAAAAA1", cid=1, page=1)
+    b = store.add_item(w1, "BV1BBBBBBBB2", cid=2, page=1)
+    c = store.add_item(w2, "BV1CCCCCCCC3", cid=3, page=1)
+    store.mark_done(a, "a.mp4")
+    store.mark_deleted(b)
+    assert store.watch_stats(w1) == {"done": 1, "deleted": 1}
+    assert store.watch_stats(w2) == {"pending": 1}
+    assert store.counts() == {"done": 1, "deleted": 1, "pending": 1}
+    assert store.get_item(c)["status"] == "pending"
+
+
+def test_persists_across_reopen(tmp_path):
+    db = tmp_path / "state.db"
+    s1 = Store(db)
+    wid = s1.add_watch("up", "1", "名字")
+    iid = s1.add_item(wid, "BV1AAAAAAAA1", cid=5, page=1, title="t")
+    s1.mark_done(iid, "/x.mp4")
+    s1.close()
+    s2 = Store(db)
+    try:
+        assert s2.get_watch(wid)["name"] == "名字"
+        assert s2.get_item(iid)["status"] == "done"
+        assert s2.get_item(iid)["file_path"] == "/x.mp4"
+        assert s2.counts() == {"done": 1}
+    finally:
+        s2.close()

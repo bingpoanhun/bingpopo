@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bili-watch"
+version = "1.0.0"
+description = "B 站 UP 主 / 收藏夹追更归档器：无人值守地跟踪更新、自动下载、收藏夹被删留底"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "冰魄" }]
+keywords = ["bilibili", "archiver", "watcher", "downloader", "cli"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+    "Topic :: Internet :: WWW/HTTP",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+bili-watch = "biliwatch.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["biliwatch*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

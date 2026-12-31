@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.venv/
+venv/
+
+# 运行时数据：绝不提交 Cookie / 配置 / 账本 / 下载内容 / 日志
+cookies.json
+config.json
+state.db
+state.db-wal
+state.db-shm
+login_qr.png
+downloads/
+logs/
+data/
