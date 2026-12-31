@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" alt="冰魄魄 图标">
+
 # 冰魄魄（bingpopo）
 
 > B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
