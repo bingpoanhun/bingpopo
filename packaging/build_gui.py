@@ -122,7 +122,7 @@ def build(version: str, ffmpeg: Path | None):
     # 外置依赖：ffmpeg（GUI 的合并与追更页音频抽取都要用）
     (DIST / 'ffmpeg').mkdir(parents=True, exist_ok=True)
     shutil.copy2(ffmpeg, DIST / 'ffmpeg' / 'ffmpeg.exe')
-    for name in ('README.md', 'LICENSE'):
+    for name in ('README.md', 'LICENSE', '更新日志.txt'):
         src = ROOT / name
         if src.exists():
             shutil.copy2(src, DIST / name)
