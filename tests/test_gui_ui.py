@@ -722,6 +722,94 @@ class FluentUiRegressionTests(unittest.TestCase):
                          '冰魄魄 GUI v%s' % app_module.APP_VERSION)
 
 
+    # ---------- 收藏页：切换收藏夹必须清空旧卡片（v1.3.1 回归） ----------
+
+    @staticmethod
+    def grid_cards(page):
+        """按布局真实内容读出网格里的卡片（qfluentwidgets itemAt 给 QLayoutItem）。"""
+        cards = []
+        for i in range(page.flow.count()):
+            it = page.flow.itemAt(i)
+            w = it if isinstance(it, app_module.QWidget) else it.widget()
+            if w is not None:
+                cards.append(w)
+        return cards
+
+    @staticmethod
+    def fav_items(prefix, count):
+        return [{'bvid': '%s%d' % (prefix, i), 'title': '%s 卡 %d' % (prefix, i),
+                 'up': 'UP', 'duration': 30, 'cover': ''} for i in range(count)]
+
+    def test_switching_favorite_folder_replaces_ten_cards_with_fifteen(self):
+        """v1.3.1 回归：10 张旧卡 → 切到 15 条的新收藏夹后，网格里只剩 15 张新卡。
+
+        旧版 _clear_grid 写死 ``it.widget()``，而 qfluentwidgets 1.11.3 的
+        FlowLayout.takeAt() 直接返回 widget → AttributeError 被 except: pass 吞掉，
+        每轮只摘掉 1 张卡，切收藏夹后旧卡和新卡混在一起（实测 9 旧 + 15 新）。
+        """
+        page = self.window.fav_page
+        saved = (list(page.items), set(page.checked), page.cat, page.media_id,
+                 page._fav_request_seq)
+        media_id = 778899
+        key = None
+        try:
+            page.cat = 'fav'
+            page.checked = set()
+            page.items = self.fav_items('BVold', 10)
+            page.render('第 1 页 · 共 10 个')
+            self.assertEqual(page.flow.count(), 10)
+
+            # 模拟切到另一个收藏夹：select_side → load_page(1) → on_items(15 条)
+            page.media_id = media_id
+            page._fav_request_seq += 1
+            page.search_edit.clear()
+            order = app_module.FAV_ORDER.get(page.order_box.currentText(), 'mtime')
+            key = page._page_key(media_id, 'fav', 1, '', order)
+            page._page_cache.pop(key, None)
+            with mock.patch.object(app_module.threading, 'Thread') as thread:
+                thread.return_value.start.return_value = None
+                page.load_page(1)
+            self.assertEqual(page.flow.count(), 0, 'load_page 后网格必须为空')
+            page.on_items({
+                '_media_id': media_id, '_category': 'fav',
+                '_request_seq': page._fav_request_seq,
+                'items': self.fav_items('BVnew', 15), 'total': 15,
+                'has_more': False,
+            }, 1)
+            cards = self.grid_cards(page)
+            self.assertEqual(page.flow.count(), 15)
+            self.assertEqual([c.item['bvid'] for c in cards],
+                             ['BVnew%d' % i for i in range(15)])
+            self.assertEqual(len(page.grid_host.findChildren(app_module.VideoCard)), 15,
+                             '网格宿主控件里不能残留旧收藏夹的卡片')
+            self.assertEqual(sorted(page.card_map), list(range(15)))
+        finally:
+            if key is not None:
+                page._page_cache.pop(key, None)
+            (page.items, page.checked, page.cat,
+             page.media_id, page._fav_request_seq) = saved
+            page._clear_grid()
+
+    def test_clear_grid_accepts_qlayoutitem_from_standard_qlayout(self):
+        """标准 QLayout.takeAt() 返回 QLayoutItem（QWidgetItem）：同样要清干净。"""
+        from PySide6.QtWidgets import QLabel, QVBoxLayout
+
+        page = self.window.fav_page
+        host = app_module.QWidget()
+        box = QVBoxLayout(host)
+        for i in range(3):
+            box.addWidget(QLabel('项 %d' % i, host))
+        saved_flow = page.flow
+        try:
+            self.assertEqual(box.count(), 3)
+            page.flow = box
+            page._clear_grid()
+            self.assertEqual(box.count(), 0)
+            self.assertEqual(host.findChildren(QLabel), [])
+        finally:
+            page.flow = saved_flow
+            host.deleteLater()
+
     # ---------- 追更页（复用 bingpopo 账本 / 调度器） ----------
 
     def test_archive_service_add_watch_baseline_audio_and_duplicate(self):

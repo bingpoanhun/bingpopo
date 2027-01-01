@@ -85,7 +85,7 @@ from qfluentwidgets import (FluentWindow, NavigationItemPosition, FluentIcon,
                             Pivot, SegmentedWidget, TransparentToolButton,
                             FlowLayout, isDarkTheme)
 
-APP_VERSION = '1.3.0'
+APP_VERSION = '1.3.1'
 APP_TITLE = '冰魄魄 GUI'
 APP_ID = 'bingpopo-gui'
 APP_SUBTITLE = 'B 站视频下载助手'
@@ -2745,16 +2745,27 @@ class FavPage(QWidget):
     # ---------- 卡片网格 ----------
 
     def _clear_grid(self):
+        """把卡片网格里的旧卡片全部摘掉（切收藏夹 / 翻页 / 重新渲染前都走这里）。
+
+        兼容两种 ``takeAt()`` 语义：qfluentwidgets 的 ``FlowLayout.takeAt()``
+        直接返回被取出的 widget，而 Qt 标准 ``QLayout.takeAt()`` 返回 QLayoutItem。
+        旧实现写死 ``it.widget()``，对 qfluentwidgets 抛 AttributeError 又被
+        ``except: pass`` 吞掉 → 每次只摘掉 1 张卡，切换收藏夹后旧卡和新卡混在一起。
+        这里不再吞异常：清不干净就写进诊断日志。
+        """
         self.card_map = {}
-        try:
-            while self.flow.count():
-                it = self.flow.takeAt(0)
-                w = it.widget()
-                if w:
-                    w.setParent(None)
-                    w.deleteLater()
-        except Exception:
-            pass
+        for _ in range(self.flow.count()):
+            it = self.flow.takeAt(0)
+            if it is None:
+                continue
+            w = it if isinstance(it, QWidget) else it.widget()
+            if w is None:
+                continue
+            w.setParent(None)
+            w.deleteLater()
+        leftover = self.flow.count()
+        if leftover:
+            diag_exc('_clear_grid:网格未清空，剩余 %d 项' % leftover)
 
     def render(self, page_text):
         self._clear_grid()
