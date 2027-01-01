@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from bingpopo import cli
+from bingpopo import __version__, cli
 from bingpopo.store import Store
 from helpers import FakeClient
 
@@ -74,7 +74,7 @@ def test_help_and_version(capsys):
     with pytest.raises(SystemExit) as ei:
         cli.main(["--version"])
     assert ei.value.code == 0
-    assert "bingpopo 1.0.0" in capsys.readouterr().out
+    assert ("bingpopo " + __version__) in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------

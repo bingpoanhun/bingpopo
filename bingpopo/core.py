@@ -12,14 +12,18 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.cookiejar
 import json
 import logging
+import math
 import os
 import queue
+import random
 import re
 import shutil
+import string
 import subprocess
 import threading
 import time
@@ -166,12 +170,45 @@ def find_ffmpeg():
 
 
 def _headers(referer=REFERER):
+    try:
+        u = urllib.parse.urlsplit(referer or "")
+        origin = ("%s://%s" % (u.scheme, u.netloc)
+                  if u.scheme and u.netloc else "https://www.bilibili.com")
+    except ValueError:
+        origin = "https://www.bilibili.com"
     return {
         "User-Agent": UA,
         "Referer": referer,
         "Accept": "*/*",
         "Accept-Language": "zh-CN,zh;q=0.9",
-        "Origin": "https://www.bilibili.com",
+        "Origin": origin,
+    }
+
+
+def _web_dm_params():
+    """Web 前端访问空间接口时附带的反爬指纹参数（未登录必需）。
+
+    B 站 /x/space/wbi/arc/search 对未登录请求会校验 dm_* 参数，
+    只带 WBI 签名会被判为风险流量（-352 / HTTP 412）。
+    数值分布仿照 yt-dlp 对 bili-user-fingerprint 的还原。
+    """
+    def _b64(lo, hi):
+        s = "".join(random.choices(string.printable, k=random.randint(lo, hi)))
+        return base64.b64encode(s.encode())[:-2].decode()
+
+    w, h = random.choice([(1920, 1080), (1366, 768), (1536, 864),
+                          (1280, 720), (2560, 1440), (1440, 900), (1600, 900)])
+    rnd, rnd2 = math.floor(114 * random.random()), math.floor(514 * random.random())
+    top = random.randint(0, 100)
+    return {
+        "dm_img_list": "[]",
+        "dm_img_str": _b64(16, 64),
+        "dm_cover_img_str": _b64(32, 128),
+        "dm_img_inter": json.dumps({
+            "ds": [],
+            "wh": [2 * w + 2 * h + 3 * rnd, 4 * w - h + rnd, rnd],
+            "of": [3 * top + rnd2, 4 * top + 2 * rnd2, rnd2],
+        }, separators=(",", ":")),
     }
 
 
@@ -197,10 +234,11 @@ class BiliClient:
         self.vip = 0
         self._lock = threading.Lock()
         self._wbi_key = ""
+        self._fp_done = False
 
     # ---------------- 底层 ----------------
 
-    def _get(self, url, referer=REFERER, timeout=25, binary=False):
+    def _get(self, url, referer=REFERER, timeout=25, binary=False, expect_html=False):
         req = urllib.request.Request(url)
         for k, v in _headers(referer).items():
             req.add_header(k, v)
@@ -233,11 +271,17 @@ class BiliClient:
         if binary:
             return code, body, headers
         text = body.decode("utf-8", "replace")
-        if text[:300].lstrip().startswith("<"):
+        if not expect_html and text[:300].lstrip().startswith("<"):
             raise RateLimited("接口返回 HTML（风控拦截页），稍等几分钟再试")
         return code, text, headers
 
-    def _api(self, url, referer=REFERER):
+    def _api(self, url, referer=REFERER, allow_codes=()):
+        """请求 JSON 接口。
+
+        ``allow_codes``：额外视为可接受的非 0 返回码，返回原始 dict 而不抛错。
+        仅用于「业务上仍可继续」的场景，例如未登录时 nav 返回 -101 但
+        ``data.wbi_img`` 仍在（公开接口签名需要它）。
+        """
         with self._lock:
             code, text, _ = self._get(url, referer=referer)
         try:
@@ -247,6 +291,8 @@ class BiliClient:
         rc = d.get("code")
         if rc == -352:
             raise RateLimited("触发风控（-352），请等 5~10 分钟再试")
+        if rc in allow_codes:
+            return d
         if rc in (-101, -400) and "登录" in str(d.get("message")):
             raise LoginRequired(d.get("message") or "需要登录")
         if rc != 0:
@@ -324,7 +370,7 @@ class BiliClient:
         except Exception as e:
             log.debug("取风控指纹失败: %s", e)
         try:
-            self._get("https://www.bilibili.com/")
+            self._get("https://www.bilibili.com/", expect_html=True)
         except Exception as e:
             log.debug("取风控指纹(主站访问)失败: %s", e)
 
@@ -383,28 +429,64 @@ class BiliClient:
 
     # ---------------- WBI 签名 / UP 主空间 ----------------
 
+    def _ensure_fingerprint(self):
+        """无 buvid3 时补一次风控指纹（未登录+新数据目录调 WBI 接口否则容易 412/-352）。"""
+        if self._fp_done:
+            return
+        self._fp_done = True
+        if any(ck.name == "buvid3" for ck in self.cj):
+            return
+        self.fetch_fingerprint()
+
     def _load_wbi_key(self):
         if self._wbi_key:
             return self._wbi_key
-        d = self._api(API + "/x/web-interface/nav")
+        self._ensure_fingerprint()
+        # 未登录时 nav 返回 code=-101（账号未登录），但 data.wbi_img 仍在。
+        # 公开接口（UP 主空间投稿 get_space_videos 等 WBI 签名接口）不需要登录，
+        # 所以这里放行 -101，只从 data.wbi_img 取密钥；真正没有 wbi_img 才报错。
+        d = self._api(API + "/x/web-interface/nav", allow_codes=(-101,))
+        rc = d.get("code")
         w = (d.get("data") or {}).get("wbi_img") or {}
         img = (w.get("img_url") or "").rsplit("/", 1)[-1].split(".")[0]
         sub = (w.get("sub_url") or "").rsplit("/", 1)[-1].split(".")[0]
+        if not img or not sub or len(img) + len(sub) < 64:
+            if rc in (-101, -400):
+                raise LoginRequired(d.get("message") or "需要登录")
+            raise BiliError("获取 WBI 签名密钥失败（nav code=%s %s）"
+                            % (rc, d.get("message") or ""))
         self._wbi_key = "".join((img + sub)[i] for i in MIXIN_TAB)[:32]
         return self._wbi_key
 
-    def _api_wbi(self, url, params, referer=REFERER):
-        """带 WBI 签名的 GET。"""
-        key = self._load_wbi_key()
-        p = {}
-        for k, v in params.items():
-            s = str(v)
-            p[k] = "".join(ch for ch in s if ch not in "!'()*")
-        p["wts"] = int(time.time())
-        q = urllib.parse.urlencode(sorted(p.items()))
-        p["w_rid"] = hashlib.md5((q + key).encode()).hexdigest()
-        full = url + "?" + urllib.parse.urlencode(sorted(p.items()))
-        return self._api(full, referer=referer)
+    def _api_wbi(self, url, params, referer=REFERER, retries=4):
+        """带 WBI 签名的 GET。
+
+        未登录访问空间接口时 B 站风控偶发 HTTP 412 / code -352，这里短暂等待后重试
+        （每次重试重新生成 wts 与签名）。
+        """
+        attempts = max(1, int(retries))
+        last = None
+        for attempt in range(attempts):
+            key = self._load_wbi_key()
+            p = {}
+            for k, v in params.items():
+                s = str(v)
+                p[k] = "".join(ch for ch in s if ch not in "!'()*")
+            p["wts"] = int(time.time())
+            q = urllib.parse.urlencode(sorted(p.items()))
+            p["w_rid"] = hashlib.md5((q + key).encode()).hexdigest()
+            full = url + "?" + urllib.parse.urlencode(sorted(p.items()))
+            try:
+                return self._api(full, referer=referer)
+            except RateLimited as e:
+                last = e
+                if attempt + 1 >= attempts:
+                    raise
+                wait = 1.5 * (attempt + 1)
+                log.debug("WBI 接口触发风控，%.1fs 后重试（%d/%d）：%s",
+                          wait, attempt + 1, attempts, e)
+                time.sleep(wait)
+        raise last
 
     @staticmethod
     def _len_to_sec(txt):
@@ -418,10 +500,15 @@ class BiliClient:
             return 0
 
     def get_space_videos(self, mid, pn=1, ps=30, order="pubdate", keyword=""):
-        """UP 主空间投稿（WBI 签名）。order: pubdate（最新）/ click / stow。"""
+        """UP 主空间投稿（WBI 签名 + Web 指纹参数，未登录可用）。
+
+        ``order``: pubdate（最新）/ click / stow。
+        """
         params = {"mid": int(mid), "ps": int(ps), "pn": int(pn),
                   "order": order, "platform": "web", "tid": 0,
-                  "keyword": keyword or ""}
+                  "keyword": keyword or "",
+                  "web_location": "333.1387", "special_type": "", "index": 0}
+        params.update(_web_dm_params())
         d = self._api_wbi(API + "/x/space/wbi/arc/search", params,
                           referer="https://space.bilibili.com/%s/video" % mid)
         data = d.get("data") or {}
