@@ -16,7 +16,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS watches (
@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS watches (
     name          TEXT    NOT NULL,
     added_at      TEXT    NOT NULL,
     enabled       INTEGER NOT NULL DEFAULT 1,
+    audio_only    INTEGER NOT NULL DEFAULT 0,
     baseline      TEXT    NOT NULL DEFAULT '',
     last_poll_at  TEXT    NOT NULL DEFAULT '',
     last_error    TEXT    NOT NULL DEFAULT '',
@@ -97,6 +98,9 @@ class Store:
         cols = {r["name"] for r in self._all("PRAGMA table_info(items)")}
         if "up_mid" not in cols:
             self._run("ALTER TABLE items ADD COLUMN up_mid INTEGER NOT NULL DEFAULT 0")
+        wcols = {r["name"] for r in self._all("PRAGMA table_info(watches)")}
+        if "audio_only" not in wcols:
+            self._run("ALTER TABLE watches ADD COLUMN audio_only INTEGER NOT NULL DEFAULT 0")
 
     def close(self):
         with self._lock:
@@ -132,16 +136,20 @@ class Store:
 
     # ------------------------------------------------------------------ watches
 
-    def add_watch(self, kind, target_id, name, baseline="") -> int:
-        """新增追更项；重复时抛 DuplicateWatch。"""
+    def add_watch(self, kind, target_id, name, baseline="", audio_only=False) -> int:
+        """新增追更项；重复时抛 DuplicateWatch。
+
+        ``audio_only=True``：该追更项开启音频模式（只下音频 .m4a + 封面，不下视频）。
+        """
         if kind not in ("up", "fav"):
             raise ValueError("kind must be 'up' or 'fav'")
         target_id = str(target_id)
         try:
             cur = self._run(
-                "INSERT INTO watches (kind, target_id, name, added_at, baseline) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (kind, target_id, name, now_iso(), baseline or ""),
+                "INSERT INTO watches (kind, target_id, name, added_at, baseline, audio_only) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (kind, target_id, name, now_iso(), baseline or "",
+                 1 if audio_only else 0),
             )
         except sqlite3.IntegrityError:
             existing = self.get_watch_by_target(kind, target_id)
@@ -172,6 +180,16 @@ class Store:
         self._run(
             "UPDATE watches SET enabled = ? WHERE id = ?",
             (1 if enabled else 0, int(watch_id)),
+        )
+
+    def set_watch_audio_only(self, watch_id, audio_only) -> None:
+        """切换追更项的下载模式（音频模式 / 视频模式）。
+
+        只影响之后下载的条目：已完成的文件不转换、不删除。
+        """
+        self._run(
+            "UPDATE watches SET audio_only = ? WHERE id = ?",
+            (1 if audio_only else 0, int(watch_id)),
         )
 
     def mark_watch_polled(self, watch_id, error="") -> None:

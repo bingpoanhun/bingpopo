@@ -10,6 +10,9 @@
             ├── P01 <分P名>.mp4                  # 多P（每P一个文件，同处一期文件夹）
             ├── info.json                        # 该期元数据快照（多P时每页信息在 pages 数组）
             └── ....danmaku.xml / .srt / .cover.jpg
+
+音频模式（watch 的 ``audio_only=1``）目录结构相同，成品换成 ``.m4a``（只下音频流），
+弹幕/字幕不抓，封面照下，``info.json`` 里带 ``"mode": "audio_only"``。
 """
 from __future__ import annotations
 
@@ -130,6 +133,10 @@ def write_info(folder, video: dict, page: dict) -> Path:
                 pass
     page = dict(page)
     page["page"] = int(page.get("page") or 1)
+    old_page = pages.get(page["page"]) or {}
+    if "stream" not in page and isinstance(old_page.get("stream"), dict):
+        # 已有成品再次触发（不重新取流/下载）时别把上次记下的选流信息抹掉
+        page["stream"] = old_page["stream"]
     pages[page["page"]] = page
 
     doc = dict(video)
@@ -139,7 +146,7 @@ def write_info(folder, video: dict, page: dict) -> Path:
     if len(doc["pages"]) == 1 and int(video.get("parts") or 1) <= 1:
         flat = doc["pages"][0]
         for k in ("page", "parts", "cid", "part", "duration", "url", "file",
-                  "stream", "extras", "downloaded_at", "fetched_at"):
+                  "stream", "extras", "mode", "downloaded_at", "fetched_at"):
             if k in flat:
                 doc[k] = flat[k]
 
@@ -224,6 +231,10 @@ def build_index_markdown(watch, items, now=None) -> str:
         "- 类型：%s（%s）" % (kind, target),
         "- 追更 ID：%d" % int(watch.get("id") or 0),
         "- 启用：%s" % ("是" if watch.get("enabled", 1) else "否"),
+    ]
+    if watch.get("audio_only"):
+        lines.append("- 模式：仅音频（只下音频 .m4a + 封面，不下视频）")
+    lines += [
         "- 更新时间：%s" % (now or now_iso()),
         "- 条目：%d（已下 %d / 待下 %d / 失败 %d / 已消失 %d）" % (
             len(items), counts["done"], counts["todo"], counts["failed"], counts["deleted"]),

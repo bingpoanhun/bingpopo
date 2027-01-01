@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bingpopo"
-version = "1.0.1"
+version = "1.1.0"
 description = "冰魄魄（bingpopo）— B 站 UP 主 / 收藏夹追更归档器：无人值守地跟踪更新、自动下载、收藏夹被删留底"
 readme = "README.md"
 requires-python = ">=3.10"

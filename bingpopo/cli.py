@@ -188,6 +188,7 @@ def cmd_status(args, paths: Paths, cfg, store: Store) -> int:
                 {
                     "id": w["id"], "kind": w["kind"], "target_id": w["target_id"],
                     "name": w["name"], "enabled": bool(w["enabled"]),
+                    "audio_only": bool(w.get("audio_only")),
                     "added_at": w["added_at"],
                     "last_poll_at": w["last_poll_at"], "last_error": w["last_error"],
                     "stats": store.watch_stats(w["id"]),
@@ -217,10 +218,12 @@ def cmd_status(args, paths: Paths, cfg, store: Store) -> int:
     for w in watches:
         stats = store.watch_stats(w["id"])
         total = sum(stats.values())
-        line = "  #%d [%s] %s  目标 %s %s  %s  条目 %d（done %d / pending %d / failed %d / deleted %d）" % (
+        line = "  #%d [%s] %s  目标 %s %s  %s  %s  条目 %d（done %d / pending %d / failed %d / deleted %d）" % (
             w["id"], KIND_TEXT.get(w["kind"], w["kind"]), w["name"],
             "space" if w["kind"] == "up" else "fav", w["target_id"],
-            "启用" if w["enabled"] else "停用", total,
+            "启用" if w["enabled"] else "停用",
+            "音频模式" if w.get("audio_only") else "视频模式",
+            total,
             stats.get("done", 0), stats.get("pending", 0),
             stats.get("failed", 0), stats.get("deleted", 0),
         )
@@ -248,6 +251,11 @@ def cmd_add(args, paths: Paths, cfg, store: Store) -> int:
         print("已在追更列表中：#%d %s（%s %s）" % (
             existing["id"], existing["name"], KIND_TEXT[kind], target))
         return 1
+
+    # 音频模式：--audio-only 优先；没带 flag 时用 config 的 download.audio_only 作默认
+    audio_only = args.audio_only
+    if audio_only is None:
+        audio_only = bool((cfg.get("download") or {}).get("audio_only", False))
 
     name = (args.name or "").strip() or None
     client = None
@@ -280,7 +288,8 @@ def cmd_add(args, paths: Paths, cfg, store: Store) -> int:
                 baseline_warning = str(e)
 
     try:
-        wid = store.add_watch(kind, target, name, baseline=baseline)
+        wid = store.add_watch(kind, target, name, baseline=baseline,
+                              audio_only=audio_only)
     except DuplicateWatch as e:
         print("已在追更列表中：#%d" % e.existing_id)
         return 1
@@ -294,21 +303,24 @@ def cmd_add(args, paths: Paths, cfg, store: Store) -> int:
         log.debug("初始化索引失败：%s", e)
 
     target_text = "%s %s" % ("space" if kind == "up" else "fav", target)
+    mode_note = "；音频模式：只下音频（.m4a）+ 封面，不下视频" if audio_only else ""
     if baseline_state == "backfill":
-        print("已添加 #%d [%s] %s（目标 %s）；--backfill：下一轮 `bingpopo once` 会把当前可见条目全部入队下载。"
-              % (wid, KIND_TEXT[kind], name, target_text))
+        print("已添加 #%d [%s] %s（目标 %s）%s；--backfill：下一轮 `bingpopo once` 会把当前可见条目全部入队下载。"
+              % (wid, KIND_TEXT[kind], name, target_text, mode_note))
     elif baseline_state == "ok":
-        print("已添加 #%d [%s] %s（目标 %s）；已把当前可见条目记为已见，之后的新投稿 / 新收藏才会入队下载。"
-              % (wid, KIND_TEXT[kind], name, target_text))
+        print("已添加 #%d [%s] %s（目标 %s）%s；已把当前可见条目记为已见，之后的新投稿 / 新收藏才会入队下载。"
+              % (wid, KIND_TEXT[kind], name, target_text, mode_note))
     else:
-        print("已添加 #%d [%s] %s（目标 %s）；基线待建立：首次成功轮询时把当时可见内容记为已见（不入队不下载）。"
-              % (wid, KIND_TEXT[kind], name, target_text))
+        print("已添加 #%d [%s] %s（目标 %s）%s；基线待建立：首次成功轮询时把当时可见内容记为已见（不入队不下载）。"
+              % (wid, KIND_TEXT[kind], name, target_text, mode_note))
         if baseline_warning:
             print("提示：暂时无法获取当前列表（%s），已按“基线待建立”处理。" % baseline_warning)
     if idx is not None:
         print("初始索引：%s" % idx)
     if baseline_state == "backfill":
         print("提示：只想追添加之后的新内容，去掉 --backfill 重新添加即可（默认只记基线）。")
+    if audio_only:
+        print("提示：音频模式只保存音频（.m4a）和封面（不抓弹幕/字幕）；用 `bingpopo mode %d video` 可切回视频模式。" % wid)
     return 0
 
 
@@ -344,6 +356,7 @@ def cmd_list(args, paths: Paths, cfg, store: Store) -> int:
         for w in watches:
             row = dict(w)
             row["enabled"] = bool(row.get("enabled"))
+            row["audio_only"] = bool(row.get("audio_only"))
             row["stats"] = store.watch_stats(w["id"])
             data.append(row)
         print(json.dumps(data, ensure_ascii=False, indent=2))
@@ -351,7 +364,7 @@ def cmd_list(args, paths: Paths, cfg, store: Store) -> int:
     if not watches:
         print("追更列表为空。用 `bingpopo add <空间或收藏夹链接>` 添加。")
         return 0
-    headers = ["ID", "类型", "名称", "目标", "启用", "条目（done/deleted）", "添加时间"]
+    headers = ["ID", "类型", "名称", "目标", "启用", "模式", "条目（done/deleted）", "添加时间"]
     rows = []
     for w in watches:
         stats = store.watch_stats(w["id"])
@@ -362,6 +375,7 @@ def cmd_list(args, paths: Paths, cfg, store: Store) -> int:
             w["name"],
             "%s %s" % ("space" if w["kind"] == "up" else "fav", w["target_id"]),
             "是" if w["enabled"] else "否",
+            "音频" if w.get("audio_only") else "视频",
             "%d（%d/%d）" % (total, stats.get("done", 0), stats.get("deleted", 0)),
             w["added_at"],
         ])
@@ -386,6 +400,29 @@ def cmd_remove(args, paths: Paths, cfg, store: Store) -> int:
     store.remove_watch(w["id"])
     print("已移除 #%d [%s] %s（同时删除账本 %d 条；已下载的文件保留在磁盘上）" % (
         w["id"], KIND_TEXT.get(w["kind"], w["kind"]), w["name"], n))
+    return 0
+
+
+def cmd_mode(args, paths: Paths, cfg, store: Store) -> int:
+    """切换追更项的下载模式：audio = 只下音频（.m4a）+ 封面；video = 视频 + 音频。"""
+    w = store.get_watch(args.id)
+    if not w:
+        print("没有 id=%d 的追更项" % args.id)
+        return 1
+    audio_only = args.mode == "audio"
+    if bool(w.get("audio_only")) == audio_only:
+        print("#%d [%s] %s 已经是%s模式，无需修改。" % (
+            w["id"], KIND_TEXT.get(w["kind"], w["kind"]), w["name"],
+            "音频" if audio_only else "视频"))
+        return 0
+    store.set_watch_audio_only(w["id"], audio_only)
+    if audio_only:
+        print("已切换 #%d [%s] %s 为音频模式：之后的新条目只下音频（.m4a）+ 封面，不下视频、不抓弹幕/字幕。"
+              % (w["id"], KIND_TEXT.get(w["kind"], w["kind"]), w["name"]))
+    else:
+        print("已切换 #%d [%s] %s 为视频模式：之后的新条目下载视频 + 音频并封装。"
+              % (w["id"], KIND_TEXT.get(w["kind"], w["kind"]), w["name"]))
+    print("提示：只影响之后的下载；已下载的文件不转换、不删除。")
     return 0
 
 
@@ -527,11 +564,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="把当前可见条目全部入队补下（默认只把当前可见内容记为基线，之后有新才下）")
     p.add_argument("--no-fetch", action="store_true",
                    help="不联网：不解析名称、不抓初始列表；首次轮询时自动把当时可见内容记为基线")
+    p.add_argument("--audio-only", action="store_true", default=None,
+                   help="音频模式：该追更项只下音频（.m4a）+ 封面，不下视频、不抓弹幕/字幕"
+                        "（不带此开关时用 config 的 download.audio_only 作默认）")
     p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("list", parents=[data_parent], help="列出追更项")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("mode", parents=[data_parent],
+                       help="切换追更项的下载模式：audio = 只下音频（.m4a）+ 封面；video = 视频 + 音频")
+    p.add_argument("id", type=int, help="追更项 ID")
+    p.add_argument("mode", choices=("audio", "video"), help="audio 或 video")
+    p.set_defaults(func=cmd_mode)
 
     p = sub.add_parser("remove", parents=[data_parent],
                        help="移除追更项（删除账本，不删已下载文件）")

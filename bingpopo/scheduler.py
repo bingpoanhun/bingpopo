@@ -11,6 +11,9 @@
 2. 下载（非 scan_only 时）：pending 与 attempts 未达上限的 failed 条目，
    并发 ``download.concurrency`` 个；失败累加 attempts，达到 ``max_retries`` 后不再重试。
    成品按归档布局落盘（见 ``archive.py``），每期文件夹写 ``info.json``。
+   追更项开了音频模式（``add --audio-only`` / ``mode <id> audio``，watches.audio_only=1）时
+   只走音频：跳过视频流（不 pick_video、不下载视频、不 merge），``pick_audio`` 取最佳音频流
+   直接落盘 ``.m4a``，弹幕/字幕不抓、封面照下，``info.json`` 标注 ``mode=audio_only``。
 3. 通知 + 索引：有新完成 / 新 deleted 且配置了 webhook 时 POST 一次汇总 JSON；
    对账本有变化的 watch 重写其根目录的 ``索引.md``。
 """
@@ -364,8 +367,9 @@ class Scheduler:
         if not watch:
             return
         self.store.mark_downloading(item["id"])
-        log.info("开始下载 [%s] %s P%s %s",
-                 watch["name"], item["bvid"], item["page"], item["title"])
+        log.info("开始下载 [%s] %s P%s %s%s",
+                 watch["name"], item["bvid"], item["page"], item["title"],
+                 "（音频模式）" if watch.get("audio_only") else "")
         try:
             path = self.downloader(watch, item)
         except LoginRequired as e:
@@ -406,6 +410,9 @@ class Scheduler:
         """下载单个条目并返回成品路径；失败抛异常（由调度层记账）。
 
         成功后在成品所在目录写/更新 ``info.json`` 元数据快照（弹幕/字幕/封面也落在这里）。
+
+        音频模式（``watch["audio_only"]``）：只下音频流（``pick_audio`` → 直接落盘 ``.m4a``），
+        不取视频流、不 merge；弹幕/字幕不抓，封面照下；``info.json`` 写 ``mode=audio_only``。
         """
         cfg = self._dl_cfg()
         bvid = item["bvid"]
@@ -413,21 +420,55 @@ class Scheduler:
         page = int(item.get("page") or 1)
         if not cid:
             cid = self._resolve_cid(item, page)
+        audio_only = bool(watch.get("audio_only"))
+        mode = "audio_only" if audio_only else None
         out_path = self.output_path(watch, item)
         if out_path.is_file() and out_path.stat().st_size > 0:
-            extras = self._extras(item, cid, out_path)
-            self._write_info(watch, item, cid, out_path, extras=extras)
+            extras = self._extras(item, cid, out_path, audio_only=audio_only)
+            self._write_info(watch, item, cid, out_path, extras=extras, mode=mode)
             return str(out_path)
 
         streams = self.client.get_streams(bvid=bvid, cid=cid)
+        referer = "https://www.bilibili.com/video/" + bvid
+        threads = max(1, int(cfg.get("threads") or 8))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        stream_info = {}
+
+        if audio_only:
+            audio = pick_audio(streams, want_id=int(cfg.get("audio_quality") or 0))
+            if audio and audio.get("url"):
+                # DASH 音频流（fMP4）原样直存 .m4a：不重编码、不需要 ffmpeg、不 merge
+                log.info("音频模式 [%s] %s P%s：只下音频流（id=%s），跳过视频流",
+                         watch["name"], bvid, page, audio.get("id"))
+                self.client.download_file(audio["url"], str(out_path), threads=threads,
+                                          referer=referer)
+                stream_info = self._stream_info(None, audio)
+            elif streams.get("durl"):
+                # 老视频只有合成流（durl）：整段下到临时文件，再用 ffmpeg 只抽音轨（-c copy，不重编码）
+                log.info("音频模式 [%s] %s P%s：无 DASH 音频流，从合成流抽取音轨",
+                         watch["name"], bvid, page)
+                durl_tmp = str(out_path) + ".durl.mp4"
+                self.client.download_file(streams["durl"], durl_tmp, threads=threads,
+                                          referer=referer)
+                ok, msg = BiliClient.merge(None, durl_tmp, str(out_path), container="mp4")
+                try:
+                    if os.path.isfile(durl_tmp):
+                        os.remove(durl_tmp)
+                except OSError as e:
+                    log.debug("清理临时流文件失败 %s: %s", durl_tmp, e)
+                if not ok:
+                    raise BiliError(msg)
+            else:
+                raise BiliError("没有可用的音频流（可能需要登录 / 大会员，或视频已失效）")
+            extras = self._extras(item, cid, out_path, audio_only=True)
+            self._write_info(watch, item, cid, out_path, stream_info=stream_info,
+                             extras=extras, mode=mode)
+            return str(out_path)
+
         video = pick_video(streams, want_qn=int(cfg.get("quality") or 0),
                            want_codec=str(cfg.get("codec") or "auto"))
         audio = pick_audio(streams, want_id=int(cfg.get("audio_quality") or 0))
-        referer = "https://www.bilibili.com/video/" + bvid
-        threads = max(1, int(cfg.get("threads") or 8))
         container = str(cfg.get("container") or "mp4")
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        stream_info = {}
 
         if video:
             v_tmp = str(out_path) + ".video.m4s"
@@ -517,6 +558,7 @@ class Scheduler:
 
         * 默认 template：``{year}-{month}/{year}-{month}-{day} {title} [{bvid}]``
         * filename 留空时自动：单P ``{title}``；多P ``P{p:02d} {part}``
+        * 扩展名：普通追更项 ``.mp4`` / ``.mkv``（跟 download.container）；音频模式固定 ``.m4a``
         """
         cfg = self._dl_cfg()
         root = archive.watch_root(self.download_root(), watch)
@@ -545,13 +587,25 @@ class Scheduler:
                 fname_tpl = "{title}"
         fname = fmt_template(fname_tpl, ctx)
         fname = sanitize_filename(str(fname).replace("/", "_").replace("\\", "_"), 120)
-        ext = ".mkv" if str(cfg.get("container") or "mp4").lower() == "mkv" else ".mp4"
-        if not fname.lower().endswith((".mp4", ".mkv")):
-            fname += ext
+        if watch.get("audio_only"):
+            # 音频模式固定 .m4a：模板里写成视频扩展名（{title}.mp4 之类）也换成 .m4a
+            base, tail = os.path.splitext(fname)
+            if tail.lower() in (".mp4", ".mkv", ".m4a", ".m4s"):
+                fname = base + ".m4a"
+            else:
+                fname += ".m4a"
+        else:
+            ext = ".mkv" if str(cfg.get("container") or "mp4").lower() == "mkv" else ".mp4"
+            if not fname.lower().endswith((".mp4", ".mkv")):
+                fname += ext
         return base_dir / fname
 
-    def _write_info(self, watch, item, cid, out_path, stream_info=None, extras=None):
-        """把该条目的元数据快照合并进成品所在目录的 info.json。"""
+    def _write_info(self, watch, item, cid, out_path, stream_info=None, extras=None,
+                    mode=None):
+        """把该条目的元数据快照合并进成品所在目录的 info.json。
+
+        ``mode="audio_only"`` 时顶层与每页都写 ``"mode": "audio_only"``（音频模式标记）。
+        """
         row = self.store.get_item(item["id"]) or dict(item)
         bvid = row.get("bvid") or item.get("bvid") or ""
         title = row.get("title") or bvid
@@ -574,6 +628,8 @@ class Scheduler:
             "url": base_url,
             "watch": {"id": int(watch["id"]), "name": watch["name"], "kind": watch["kind"]},
         }
+        if mode:
+            video["mode"] = mode
         aid = int(row.get("aid") or 0)
         if aid > 0:
             video["aid"] = aid
@@ -604,6 +660,8 @@ class Scheduler:
             page_doc["part"] = row["part"]
         if int(row.get("duration") or 0) > 0:
             page_doc["duration"] = int(row["duration"])
+        if mode:
+            page_doc["mode"] = mode
         if stream_info:
             page_doc["stream"] = stream_info
         if extras:
@@ -621,16 +679,17 @@ class Scheduler:
                 return path
         return None
 
-    def _extras(self, item, cid, out_path):
+    def _extras(self, item, cid, out_path, audio_only=False):
         """附属文件：弹幕 XML / 字幕 SRT / 封面原图（失败不影响条目状态）。
 
+        音频模式（``audio_only=True``）：弹幕/字幕用不上，跳过；封面照下。
         返回 ``{类型: 文件名}``（相对成品所在目录），用于写入 info.json。
         """
         cfg = self._dl_cfg()
         stem = os.path.splitext(str(out_path))[0]
         bvid = item.get("bvid") or ""
         out = {}
-        if cfg.get("danmaku", True) and cid:
+        if not audio_only and cfg.get("danmaku", True) and cid:
             path = stem + ".danmaku.xml"
             if not os.path.isfile(path):
                 try:
@@ -639,7 +698,7 @@ class Scheduler:
                     log.debug("弹幕抓取失败 %s: %s", bvid, e)
             if os.path.isfile(path):
                 out["danmaku"] = os.path.basename(path)
-        if cfg.get("subtitle", True) and cid:
+        if not audio_only and cfg.get("subtitle", True) and cid:
             path = stem + ".srt"
             if not os.path.isfile(path):
                 try:

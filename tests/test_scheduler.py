@@ -709,6 +709,207 @@ def test_download_item_no_stream_raises(store, cfg, data_dir):
 
 
 # --------------------------------------------------------------------------
+# 音频模式：只下音频（.m4a）+ 封面，不取视频流、不 merge
+# --------------------------------------------------------------------------
+
+def test_output_path_audio_only_uses_m4a(store, cfg, data_dir):
+    sched = Scheduler(store, cfg, client=FakeClient(), data_dir=data_dir)
+    wa = store.get_watch(store.add_watch("up", "1", "音频UP", audio_only=True))
+    wv = store.get_watch(store.add_watch("up", "2", "视频UP"))
+    folder = _archive_dir(data_dir, "音频UP", "标题", "BV1AAAAAAAA1", 1700000000)
+
+    # 单P：{title}.m4a；同名视频 watch 仍 .mp4（互不影响）
+    assert sched.output_path(wa, _item(title="标题")) == folder / "标题.m4a"
+    assert sched.output_path(wv, _item(title="标题")) == _archive_dir(
+        data_dir, "视频UP", "标题", "BV1AAAAAAAA1", 1700000000) / "标题.mp4"
+
+    # 多P：仍按 P{p:02d} {part} 规则，扩展名 .m4a；乱名分P只留 P{NN}.m4a
+    assert sched.output_path(wa, _item(title="标题", parts=2, page=2, part="第二段")) == \
+        folder / "P02 第二段.m4a"
+    assert sched.output_path(wa, _item(title="标题", parts=2, page=1, part="标题")) == \
+        folder / "P01.m4a"
+
+    # 容器设为 mkv 也不影响音频模式：固定 .m4a
+    cfg["download"]["container"] = "mkv"
+    assert sched.output_path(wa, _item(title="标题")).name == "标题.m4a"
+    # 文件名模板里写了视频扩展名 → 替换成 .m4a（不会出现 标题.mp4.m4a）
+    cfg["download"]["filename"] = "{title}.mp4"
+    assert sched.output_path(wa, _item(title="标题")).name == "标题.m4a"
+    cfg["download"]["filename"] = "{title}.mkv"
+    assert sched.output_path(wa, _item(title="标题")).name == "标题.m4a"
+    # 视频 watch 的显式模板行为不变
+    cfg["download"]["filename"] = "{title}"
+    assert sched.output_path(wv, _item(title="标题")).name == "标题.mkv"
+
+
+def test_audio_only_download_skips_video_and_merge(store, cfg, data_dir, monkeypatch):
+    wid = store.add_watch("up", "1", "测试UP", audio_only=True)
+    watch = store.get_watch(wid)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=0, page=1, title="标题",
+                         part="标题", up_name="某UP", up_mid=1, aid=12345,
+                         cover="http://c/cover.jpg", pubdate=1700000000, duration=60)
+    cfg["download"]["quality"] = 80
+    cfg["download"]["codec"] = "avc"
+    client = StreamClient()
+    merge_calls = []
+
+    def fake_merge(*a, **k):
+        merge_calls.append((a, k))
+        return False, "音频模式不应调用 merge"
+
+    monkeypatch.setattr(BiliClient, "merge", staticmethod(fake_merge))
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+
+    out = sched.download_item(watch, store.get_item(iid))
+    folder = _archive_dir(data_dir, "测试UP", "标题", "BV1AAAAAAAA1", 1700000000)
+
+    # 输出 .m4a；没有 merge、没有任何视频流下载
+    assert Path(out) == folder / "标题.m4a"
+    assert merge_calls == []
+    assert [u for u, _ in client.downloads] == ["http://a/192"]  # pick_audio 取最高码率 30280
+    assert client.downloads[0][1] == out
+    assert Path(out).read_bytes() == b"data:http://a/192"
+    assert not Path(out + ".video.m4s").exists() and not Path(out + ".audio.m4s").exists()
+    # cid 仍从 pagelist 补全并写回账本
+    cid = store.get_item(iid)["cid"]
+    assert cid != 0 and client.stream_calls == [("BV1AAAAAAAA1", cid)]
+    # 音频模式跳过弹幕/字幕，封面照下
+    assert client.extras == [("cover", "http://c/cover.jpg")]
+    stem = str(folder / "标题")
+    assert Path(stem + ".cover.jpg").is_file()
+    assert not Path(stem + ".danmaku.xml").exists() and not Path(stem + ".srt").exists()
+
+    # info.json：mode=audio_only + 只有 audio 流信息 + 文件名 .m4a
+    info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert info["mode"] == "audio_only"
+    assert info["file"] == "标题.m4a"
+    assert info["stream"] == {"audio": {"id": 30280, "bandwidth": 30}}
+    assert "video" not in info["stream"]
+    assert info["extras"] == {"cover": "标题.cover.jpg"}
+    assert info["pages"][0]["mode"] == "audio_only"
+    assert info["pages"][0]["file"] == "标题.m4a"
+
+    # 再跑一轮（成品已存在）：直接复用，不再取流/下载，状态置 done、索引照写
+    res = sched.run_round()
+    assert len(res.completed) == 1 and res.failed == []
+    assert [u for u, _ in client.downloads] == ["http://a/192"]
+    assert len(client.stream_calls) == 1
+    assert store.get_item(iid)["status"] == "done"
+    assert store.get_item(iid)["file_path"] == out
+    info2 = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert info2["mode"] == "audio_only"
+    assert info2["stream"] == {"audio": {"id": 30280, "bandwidth": 30}}  # 复用时保留选流信息
+    index_text = (data_dir / "downloads" / "测试UP" / "索引.md").read_text(encoding="utf-8")
+    assert "模式：仅音频" in index_text
+    assert "| 标题 | BV1AAAAAAAA1 | 已下 |" in index_text
+
+
+def test_audio_only_audio_quality_preference(store, cfg, data_dir):
+    wid = store.add_watch("up", "1", "测试UP", audio_only=True)
+    watch = store.get_watch(wid)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=123, page=1, title="挑音质",
+                         cover="http://c/x.jpg", pubdate=1700000000)
+    cfg["download"]["audio_quality"] = 30216
+    client = StreamClient()
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    out = sched.download_item(watch, store.get_item(iid))
+    assert [u for u, _ in client.downloads] == ["http://a/64"]
+    info = json.loads((Path(out).parent / "info.json").read_text(encoding="utf-8"))
+    assert info["stream"]["audio"]["id"] == 30216
+
+
+def test_audio_only_multipart_each_page_m4a_and_info(store, cfg, data_dir, monkeypatch):
+    wid = store.add_watch("up", "1", "音频UP", audio_only=True)
+    watch = store.get_watch(wid)
+    i1 = store.add_item(wid, "BV1AAAAAAAA1", cid=11, page=1, parts=2, title="两P音频",
+                        part="第一段", up_name="某UP", up_mid=1, aid=42,
+                        pubdate=1700000000, duration=30, cover="http://c/x.jpg")
+    i2 = store.add_item(wid, "BV1AAAAAAAA1", cid=22, page=2, parts=2, title="两P音频",
+                        part="第二段", up_name="某UP", up_mid=1, aid=42,
+                        pubdate=1700000000, duration=40, cover="http://c/x.jpg")
+    client = StreamClient()
+
+    def fail_merge(*a, **k):
+        raise AssertionError("音频模式不应 merge")
+
+    monkeypatch.setattr(BiliClient, "merge", staticmethod(fail_merge))
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+
+    out1 = sched.download_item(watch, store.get_item(i1))
+    out2 = sched.download_item(watch, store.get_item(i2))
+    folder = _archive_dir(data_dir, "音频UP", "两P音频", "BV1AAAAAAAA1", 1700000000)
+    assert Path(out1) == folder / "P01 第一段.m4a"
+    assert Path(out2) == folder / "P02 第二段.m4a"
+    # 每 P 各下一次音频流（2 次，无视频流）
+    assert [u for u, _ in client.downloads] == ["http://a/192", "http://a/192"]
+
+    info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert info["mode"] == "audio_only"
+    assert [p["file"] for p in info["pages"]] == ["P01 第一段.m4a", "P02 第二段.m4a"]
+    assert [p["mode"] for p in info["pages"]] == ["audio_only", "audio_only"]
+    assert all(p["stream"] == {"audio": {"id": 30280, "bandwidth": 30}} for p in info["pages"])
+    assert [p["extras"] for p in info["pages"]] == [
+        {"cover": "P01 第一段.cover.jpg"}, {"cover": "P02 第二段.cover.jpg"}]
+    # 每 P 自己的封面，不抓弹幕/字幕
+    assert Path(str(folder / "P01 第一段") + ".cover.jpg").is_file()
+    assert Path(str(folder / "P02 第二段") + ".cover.jpg").is_file()
+    assert not list(folder.glob("*.danmaku.xml")) and not list(folder.glob("*.srt"))
+
+
+def test_audio_only_durl_fallback_extracts_audio(store, cfg, data_dir, monkeypatch):
+    """老视频没有 DASH 音频流、只有合成流（durl）：下合成流后用 ffmpeg 只抽音轨（不重编码）。"""
+    wid = store.add_watch("up", "1", "测试UP", audio_only=True)
+    watch = store.get_watch(wid)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=123, page=1, title="老视频",
+                         cover="http://c/old.jpg")
+    client = StreamClient()
+    client.get_streams = lambda bvid=None, cid=None, **kw: {
+        "videos": [{"id": 32, "codec": "avc", "url": "http://v/32", "bandwidth": 1}],
+        "audios": [], "durl": "http://durl/mp4", "duration": 10,
+    }
+    calls = []
+
+    def fake_merge(video_path, audio_path, out_path, container="mp4", extra_inputs=None):
+        calls.append({"video": video_path, "audio": audio_path, "out": out_path,
+                      "container": container})
+        assert video_path is None  # 只抽音轨，不封装视频
+        assert Path(audio_path).read_bytes() == b"data:http://durl/mp4"
+        Path(out_path).write_bytes(b"extracted-audio")
+        return True, "ok"
+
+    monkeypatch.setattr(BiliClient, "merge", staticmethod(fake_merge))
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    out = sched.download_item(watch, store.get_item(iid))
+
+    assert out.endswith(".m4a") and Path(out).read_bytes() == b"extracted-audio"
+    assert len(calls) == 1 and calls[0]["out"] == out and calls[0]["container"] == "mp4"
+    # 视频流没被下载；只下了 durl 合成流到临时文件
+    assert [u for u, _ in client.downloads] == ["http://durl/mp4"]
+    assert client.downloads[0][1] == out + ".durl.mp4"
+    assert not Path(out + ".durl.mp4").exists()  # 临时文件已清理
+    info = json.loads((Path(out).parent / "info.json").read_text(encoding="utf-8"))
+    assert info["mode"] == "audio_only" and "stream" not in info
+    assert info["extras"] == {"cover": "老视频.cover.jpg"}
+
+
+def test_audio_only_without_any_audio_raises(store, cfg, data_dir):
+    wid = store.add_watch("up", "1", "测试UP", audio_only=True)
+    watch = store.get_watch(wid)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=123, page=1, title="只有视频")
+    client = StreamClient()
+    client.get_streams = lambda bvid=None, cid=None, **kw: {
+        "videos": [{"id": 80, "codec": "avc", "url": "http://v/80", "bandwidth": 1}],
+        "audios": [], "durl": "", "duration": 10,
+    }
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    with pytest.raises(BiliError) as ei:
+        sched.download_item(watch, store.get_item(iid))
+    assert "没有可用的音频流" in str(ei.value)
+    assert client.downloads == []
+    assert store.get_item(iid)["status"] == "pending"  # download_item 本身不改状态，由调度层记账
+
+
+# --------------------------------------------------------------------------
 # 默认基线（pending）与索引.md / info.json
 # --------------------------------------------------------------------------
 

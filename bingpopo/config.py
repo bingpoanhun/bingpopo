@@ -35,6 +35,9 @@ DEFAULT_CONFIG = {
         "audio_quality": 0,
         # 封装容器：mp4 / mkv
         "container": "mp4",
+        # 音频模式默认值：true = add 未指定时新建追更项默认只下音频（.m4a）+ 封面；
+        # add --audio-only / mode 命令按追更项覆盖
+        "audio_only": False,
         # 相对 <下载根>/<watch 名>/ 的目录模板（可含 / 分一级或多级目录），默认归档布局：
         #   <YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/
         # 可用变量：{title} {part} {p} {bvid} {up} {watch} {date} {year} {month} {day} {cid}
@@ -147,6 +150,8 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError("download.codec 只能是 auto / avc / hevc / av1")
     if dl.get("container") not in ("mp4", "mkv"):
         raise ConfigError("download.container 只能是 mp4 / mkv")
+    if not isinstance(dl.get("audio_only", False), bool):
+        raise ConfigError("download.audio_only 需为 true / false")
     if not isinstance(dl.get("template"), str):
         raise ConfigError("download.template 需为字符串（可为空串表示直接放 watch 根目录）")
     if not isinstance(dl.get("filename", ""), str):

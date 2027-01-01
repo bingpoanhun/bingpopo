@@ -657,3 +657,155 @@ def test_unknown_command_exits_with_error(capsys):
         cli.main(["bogus"])
     assert ei.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------
+# 音频模式：--audio-only / mode / list / status / config 默认值
+# --------------------------------------------------------------------------
+
+def test_parser_audio_only_and_mode(capsys):
+    p = cli.build_parser()
+    a = p.parse_args(["add", "space.bilibili.com/1", "--audio-only"])
+    assert a.command == "add" and a.audio_only is True
+    a = p.parse_args(["add", "space.bilibili.com/1"])
+    assert a.audio_only is None            # 未带 flag → 用 config 的 download.audio_only 作默认
+    a = p.parse_args(["add", "space.bilibili.com/1", "--audio-only", "--backfill"])
+    assert a.audio_only is True and a.backfill is True
+    a = p.parse_args(["mode", "3", "audio", "--data-dir", "X"])
+    assert a.command == "mode" and a.id == 3 and a.mode == "audio" and a.data_dir == "X"
+    assert p.parse_args(["mode", "3", "video"]).mode == "video"
+    with pytest.raises(SystemExit):
+        p.parse_args(["mode", "3", "mp3"])
+
+    with pytest.raises(SystemExit):
+        cli.main(["add", "--help"])
+    add_help = capsys.readouterr().out
+    assert "--audio-only" in add_help
+    with pytest.raises(SystemExit):
+        cli.main(["mode", "--help"])
+    mode_help = capsys.readouterr().out
+    assert "audio" in mode_help and "video" in mode_help
+
+
+def test_add_audio_only_flag_sets_mode_and_list_shows_it(monkeypatch, capsys, data_dir):
+    client = _fake_client()
+    client.add_space_video(12345, "BV1AAAAAAAA1", "视频1", created=100, up="某UP")
+    monkeypatch.setattr(cli, "make_client", lambda paths: client)
+    d = str(data_dir)
+
+    code, out, _ = run(capsys, "--data-dir", d, "add",
+                       "https://space.bilibili.com/12345/video", "--audio-only")
+    assert code == 0
+    assert "已添加 #1 [UP主] 某UP" in out
+    assert "音频模式：只下音频（.m4a）+ 封面，不下视频" in out
+    assert "已把当前可见条目记为已见" in out
+    assert "bingpopo mode 1 video" in out
+
+    st = Store(data_dir / "state.db")
+    try:
+        w = st.get_watch(1)
+        assert w["audio_only"] == 1 and w["kind"] == "up" and w["name"] == "某UP"
+        assert json.loads(w["baseline"]) == {"pubdate": 100, "bvid": "BV1AAAAAAAA1"}
+    finally:
+        st.close()
+    # 初始索引标注音频模式
+    index_text = (data_dir / "downloads" / "某UP" / "索引.md").read_text(encoding="utf-8")
+    assert "模式：仅音频" in index_text
+
+    code, out, _ = run(capsys, "--data-dir", d, "list")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0].split()[:6] == ["ID", "类型", "名称", "目标", "启用", "模式"]
+    data_row = [ln for ln in lines if ln.startswith("1 ")][0]
+    assert "音频" in data_row and "视频" not in data_row
+
+    code, out, _ = run(capsys, "--data-dir", d, "list", "--json")
+    rows = json.loads(out)
+    assert rows[0]["audio_only"] is True and rows[0]["name"] == "某UP"
+
+    code, out, _ = run(capsys, "--data-dir", d, "status", "--offline")
+    assert code == 0 and "音频模式" in out
+    code, out, _ = run(capsys, "--data-dir", d, "status", "--json", "--offline")
+    data = json.loads(out)
+    assert data["watches"][0]["audio_only"] is True
+
+    # 不带 --audio-only 的追更项：模式列显示「视频」
+    code, out, _ = run(capsys, "--data-dir", d, "add",
+                       "https://space.bilibili.com/54321", "--name", "视频UP", "--no-fetch")
+    assert code == 0 and "音频模式" not in out
+    code, out, _ = run(capsys, "--data-dir", d, "list")
+    row2 = [ln for ln in out.splitlines() if ln.startswith("2 ")][0]
+    assert "视频" in row2 and "音频" not in row2
+
+
+def test_add_audio_only_default_from_config_and_flag_priority(monkeypatch, capsys, data_dir):
+    def boom(paths):
+        raise AssertionError("--no-fetch 时不应创建 BiliClient")
+
+    monkeypatch.setattr(cli, "make_client", boom)
+    d = str(data_dir)
+
+    # config 默认 audio_only=true → 不带 flag 也按音频模式加
+    (data_dir / "config.json").write_text(
+        json.dumps({"download": {"audio_only": True}}), encoding="utf-8")
+    code, out, _ = run(capsys, "--data-dir", d, "add", "space.bilibili.com/1",
+                       "--name", "默认音频", "--no-fetch")
+    assert code == 0 and "音频模式" in out
+
+    # config 默认 false → 默认视频；显式 --audio-only 仍然生效（flag 优先）
+    (data_dir / "config.json").write_text(
+        json.dumps({"download": {"audio_only": False}}), encoding="utf-8")
+    code, out, _ = run(capsys, "--data-dir", d, "add", "space.bilibili.com/2",
+                       "--name", "默认视频", "--no-fetch")
+    assert code == 0 and "音频模式" not in out
+    code, out, _ = run(capsys, "--data-dir", d, "add", "space.bilibili.com/3",
+                       "--name", "显式音频", "--no-fetch", "--audio-only")
+    assert code == 0 and "音频模式" in out
+
+    st = Store(data_dir / "state.db")
+    try:
+        modes = {w["name"]: w["audio_only"] for w in st.list_watches()}
+        assert modes == {"默认音频": 1, "默认视频": 0, "显式音频": 1}
+    finally:
+        st.close()
+
+
+def test_mode_command_switches_between_audio_and_video(capsys, data_dir):
+    d = str(data_dir)
+    st = Store(data_dir / "state.db")
+    st.add_watch("up", "1", "某UP")
+    st.close()
+
+    code, out, _ = run(capsys, "--data-dir", d, "mode", "1", "audio")
+    assert code == 0
+    assert "已切换 #1 [UP主] 某UP 为音频模式" in out and "不转换、不删除" in out
+    st = Store(data_dir / "state.db")
+    assert st.get_watch(1)["audio_only"] == 1
+    st.close()
+    code, out, _ = run(capsys, "--data-dir", d, "list")
+    row = [ln for ln in out.splitlines() if ln.startswith("1 ")][0]
+    assert "音频" in row
+
+    # 已经是音频模式 → 提示无需修改，退出码 0
+    code, out, _ = run(capsys, "--data-dir", d, "mode", "1", "audio")
+    assert code == 0 and "已经是音频模式" in out
+
+    # 切回视频模式
+    code, out, _ = run(capsys, "--data-dir", d, "mode", "1", "video")
+    assert code == 0 and "为视频模式" in out
+    st = Store(data_dir / "state.db")
+    assert st.get_watch(1)["audio_only"] == 0
+    st.close()
+    code, out, _ = run(capsys, "--data-dir", d, "mode", "1", "video")
+    assert code == 0 and "已经是视频模式" in out
+
+    code, out, _ = run(capsys, "--data-dir", d, "mode", "99", "audio")
+    assert code == 1 and "没有 id=99" in out
+
+
+def test_invalid_audio_only_config_returns_1(capsys, tmp_path):
+    d = tmp_path / "badbool"
+    d.mkdir()
+    (d / "config.json").write_text('{"download": {"audio_only": "yes"}}', encoding="utf-8")
+    code, out, _ = run(capsys, "--data-dir", str(d), "list")
+    assert code == 1 and "download.audio_only" in out

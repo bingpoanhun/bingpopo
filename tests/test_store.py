@@ -33,6 +33,27 @@ def test_add_watch_rejects_unknown_kind(store):
         store.add_watch("video", "1", "x")
 
 
+def test_watch_audio_only_default_and_toggle(store):
+    # 默认视频模式（旧调用方式不传 audio_only 也照旧）
+    wid = _watch(store)
+    assert store.get_watch(wid)["audio_only"] == 0
+
+    wid2 = store.add_watch("fav", "777", "音频收藏", baseline="", audio_only=True)
+    w2 = store.get_watch(wid2)
+    assert w2["audio_only"] == 1 and w2["kind"] == "fav" and w2["name"] == "音频收藏"
+    assert [w["audio_only"] for w in store.list_watches()] == [0, 1]
+
+    store.set_watch_audio_only(wid, True)
+    assert store.get_watch(wid)["audio_only"] == 1
+    store.set_watch_audio_only(wid, False)
+    assert store.get_watch(wid)["audio_only"] == 0
+    # 切换只动 audio_only，其它字段不受影响
+    assert store.get_watch(wid2)["audio_only"] == 1 and store.get_watch(wid)["name"] == "测试UP"
+    # 重复添加判定不受 audio_only 影响
+    with pytest.raises(DuplicateWatch):
+        store.add_watch("up", "1", "重名", audio_only=True)
+
+
 def test_list_watches_and_toggle(store):
     a = _watch(store, "up", "1", "A")
     b = _watch(store, "fav", "2", "B")
@@ -170,6 +191,82 @@ def test_migrates_items_table_without_up_mid(tmp_path):
     s2 = Store(db)
     try:
         assert s2.get_item(1)["up_mid"] == 55
+    finally:
+        s2.close()
+
+
+def test_migrates_watches_table_without_audio_only(tmp_path):
+    """v1.0.x 的 state.db（watches 没有 audio_only 列）：打开时自动补列，旧 watch 默认视频模式。"""
+    import sqlite3
+
+    db = tmp_path / "old_v101.db"
+    conn = sqlite3.connect(str(db))
+    conn.executescript("""
+        CREATE TABLE watches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            added_at TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            baseline TEXT NOT NULL DEFAULT '',
+            last_poll_at TEXT NOT NULL DEFAULT '',
+            last_error TEXT NOT NULL DEFAULT '',
+            UNIQUE (kind, target_id)
+        );
+        CREATE TABLE items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            watch_id INTEGER NOT NULL,
+            bvid TEXT NOT NULL,
+            aid INTEGER NOT NULL DEFAULT 0,
+            cid INTEGER NOT NULL DEFAULT 0,
+            page INTEGER NOT NULL DEFAULT 1,
+            parts INTEGER NOT NULL DEFAULT 1,
+            title TEXT NOT NULL DEFAULT '',
+            part TEXT NOT NULL DEFAULT '',
+            up_name TEXT NOT NULL DEFAULT '',
+            up_mid INTEGER NOT NULL DEFAULT 0,
+            cover TEXT NOT NULL DEFAULT '',
+            pubdate INTEGER NOT NULL DEFAULT 0,
+            duration INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            file_path TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            first_seen TEXT NOT NULL,
+            last_seen TEXT NOT NULL,
+            downloaded_at TEXT,
+            UNIQUE (watch_id, bvid, cid, page)
+        );
+    """)
+    conn.execute(
+        "INSERT INTO watches (kind, target_id, name, added_at) VALUES ('up', '1', '旧UP', '2026-01-01 00:00:00')")
+    conn.execute(
+        "INSERT INTO watches (kind, target_id, name, added_at) VALUES ('fav', '7', '旧收藏', '2026-01-01 00:00:00')")
+    conn.commit()
+    conn.close()
+
+    s = Store(db)
+    try:
+        wcols = [r["name"] for r in s._all("PRAGMA table_info(watches)")]
+        assert "audio_only" in wcols
+        # 旧 watch 默认视频模式，原有数据都在
+        assert [w["audio_only"] for w in s.list_watches()] == [0, 0]
+        assert s.get_watch(1)["name"] == "旧UP" and s.get_watch(2)["kind"] == "fav"
+        # 迁移后新增音频模式 watch、切换旧 watch 都可用
+        wid = s.add_watch("up", "2", "新音频UP", audio_only=True)
+        assert s.get_watch(wid)["audio_only"] == 1
+        s.set_watch_audio_only(1, True)
+        assert s.get_watch(1)["audio_only"] == 1
+        assert s._one("PRAGMA user_version")["user_version"] == 3
+    finally:
+        s.close()
+    # 再次打开不重复迁移、值保留
+    s2 = Store(db)
+    try:
+        assert s2.get_watch(1)["audio_only"] == 1
+        assert s2.get_watch(2)["audio_only"] == 0
+        assert s2.count_items(1) == 0
     finally:
         s2.close()
 

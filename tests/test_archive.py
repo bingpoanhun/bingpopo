@@ -271,3 +271,73 @@ def test_write_index_creates_root_and_file(tmp_path):
     # 重建会覆盖
     write_index(_watch(), [], root)
     assert "（暂无条目）" in path.read_text(encoding="utf-8")
+
+
+def test_build_index_markdown_audio_only_watch_marks_mode():
+    audio_watch = dict(_watch(), audio_only=1)
+    text = build_index_markdown(audio_watch, _items(), now="t")
+    assert "- 模式：仅音频（只下音频 .m4a + 封面，不下视频）" in text
+    # 索引照常生成：条目表与已消失区块都在
+    assert "| 日期 | 标题 | BV | 状态 |" in text
+    assert "| BV_GONE | 已消失 |" in text
+
+    # 视频模式（含旧库没有该字段的情况）不写模式行
+    assert "模式：仅音频" not in build_index_markdown(_watch(), _items(), now="t")
+    assert "模式：仅音频" not in build_index_markdown(dict(_watch(), audio_only=0), [], now="t")
+
+
+def test_write_info_flattens_mode_for_audio_only_single_page(tmp_path):
+    folder = tmp_path / "ep-audio"
+    video = {"bvid": "BV1", "title": "音频", "parts": 1, "mode": "audio_only",
+             "url": "https://www.bilibili.com/video/BV1",
+             "watch": {"id": 1, "name": "W", "kind": "up"}}
+    page = {"page": 1, "parts": 1, "cid": 111, "mode": "audio_only",
+            "url": "https://www.bilibili.com/video/BV1", "file": "音频.m4a",
+            "downloaded_at": "t1", "fetched_at": "t2",
+            "stream": {"audio": {"id": 30280, "bandwidth": 89000}},
+            "extras": {"cover": "音频.cover.jpg"}}
+    write_info(folder, video, page)
+    doc = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert doc["mode"] == "audio_only"
+    assert doc["file"] == "音频.m4a"
+    assert doc["stream"]["audio"]["id"] == 30280 and "video" not in doc["stream"]
+    assert doc["extras"] == {"cover": "音频.cover.jpg"}
+    assert doc["pages"][0]["mode"] == "audio_only"
+
+    # 普通视频条目（不传 mode）不出现 mode 字段
+    folder2 = tmp_path / "ep-video"
+    plain_video = {"bvid": "BV2", "title": "视频", "parts": 1,
+                   "url": "https://www.bilibili.com/video/BV2",
+                   "watch": {"id": 1, "name": "W", "kind": "up"}}
+    plain_page = {"page": 1, "parts": 1, "cid": 222,
+                  "url": "https://www.bilibili.com/video/BV2", "file": "视频.mp4",
+                  "downloaded_at": "t1", "fetched_at": "t2"}
+    write_info(folder2, plain_video, plain_page)
+    plain = json.loads((folder2 / "info.json").read_text(encoding="utf-8"))
+    assert "mode" not in plain and "mode" not in plain["pages"][0]
+
+
+def test_write_info_keeps_existing_stream_when_page_rewritten_without_it(tmp_path):
+    """成品已存在时再次触发下载不重新取流 → 新页没有 stream，保留上次的选流信息。"""
+    folder = tmp_path / "ep-keep"
+    video = {"bvid": "BV1", "title": "音频", "parts": 1, "mode": "audio_only", "url": "u",
+             "watch": {"id": 1, "name": "W", "kind": "up"}}
+    page = {"page": 1, "parts": 1, "cid": 1, "mode": "audio_only", "url": "u", "file": "a.m4a",
+            "downloaded_at": "t", "fetched_at": "t",
+            "stream": {"audio": {"id": 30280, "bandwidth": 89000}},
+            "extras": {"cover": "a.cover.jpg"}}
+    write_info(folder, video, page)
+
+    page2 = {k: v for k, v in page.items() if k != "stream"}
+    write_info(folder, video, page2)
+    doc = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert doc["stream"] == {"audio": {"id": 30280, "bandwidth": 89000}}
+    assert doc["pages"][0]["stream"] == doc["stream"]
+    assert doc["extras"] == {"cover": "a.cover.jpg"}
+
+    # 新页带了新 stream → 用新的，不沿用旧值
+    page3 = dict(page, stream={"audio": {"id": 30216, "bandwidth": 64000}})
+    write_info(folder, video, page3)
+    doc3 = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert doc3["stream"]["audio"]["id"] == 30216
+    assert doc3["pages"][0]["stream"]["audio"]["id"] == 30216

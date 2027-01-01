@@ -6,7 +6,7 @@
 >
 > 作者 [冰魄暗魂](https://space.bilibili.com/2662258) · [GitHub @bingpoanhun](https://github.com/bingpoanhun) · [仓库源码](https://github.com/bingpoanhun/bingpopo)
 
-你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。下载按「一期一个文件夹」的归档布局落盘，每期带 `info.json` 元数据快照，每个追更项根目录自动维护一份 `索引.md`。
+你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。下载按「一期一个文件夹」的归档布局落盘，每期带 `info.json` 元数据快照，每个追更项根目录自动维护一份 `索引.md`。只想听声音的追更目标可以开**音频模式**（`bingpopo add <链接> --audio-only`）：只下音频（`.m4a`）+ 封面，不下载视频。
 
 > 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bingpopo 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。v1 只有 CLI，无 GUI。
 
@@ -47,6 +47,11 @@
   - UP 主：按发布时间从新到旧，遇到账本里已有的 bvid 即停；新投稿的**所有分P**都入队。
   - 收藏夹：翻页拉全量；新条目入队；本轮完整拉取成功时，账本里已有但列表里消失的条目标 `deleted`（文件保留）。
 - **下载**：DASH 最高可用画质（可配 qn / 编码）→ 视频+音频多线程分块下载（断点续传）→ ffmpeg 无损封装 mp4/mkv → 弹幕 XML、字幕 SRT、封面原图；默认同时下 2 个条目。
+- **音频模式（只要声音 + 封面）**：`bingpopo add <链接> --audio-only` 给某个追更项开「音频模式」（不想每次写也可以把 config 的 `download.audio_only` 设成 `true` 当默认；已有追更项用 `bingpopo mode <id> audio|video` 切换）。
+  - 下载时**跳过视频流**：不挑视频、不下载视频、不 merge、**不需要 ffmpeg**；用 `pick_audio` 取最佳音频流（或按 `download.audio_quality` 指定音质）**直接落盘 `.m4a`**（B 站 DASH 音频流原样直存，不重编码；老视频只有合成流 `durl` 时整段下到临时文件再用 ffmpeg `-c copy` 只抽音轨）。
+  - **弹幕 / 字幕跳过**（音频用不上），**封面照下**；`info.json` 标注 `"mode": "audio_only"` 和音频流信息（`stream` 里只有 `audio`）；`索引.md` 照常生成并多一行「模式：仅音频」。
+  - 多P 每 P 一个 `.m4a`：目录模板、文件名规则（`{title}` / `P{p:02d} {part}` / 乱名回退 `P{p:02d}`）完全同普通追更项，扩展名固定 `.m4a`（文件名模板里写了 `.mp4` / `.mkv` 会被换成 `.m4a`）。
+  - `bingpopo list` 的「模式」列显示 `音频` / `视频`；`status` 每行带 `音频模式` / `视频模式`（`--json` 里是 `audio_only: true/false`）。
 - **归档布局**：`<downloads>/<watch名>/<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/`；单P 文件名 `{title}.mp4`；多P 默认 `P{NN} {part}.mp4`，若分P名是 B 站自动生成的乱名（空、与标题相同、纯数字、`video_xxx`、UUID/32位hex、≥16位含数字的随机串）则只用 `P{NN}.mp4`；每期目录写 `info.json`。
 - **索引**：每个 watch 根目录一份 `索引.md`（日期 | 标题 | BV | 状态），每次 `once`/`run` 有变化自动重写；`bingpopo index [--watch N] [--all]` 可手动重建（默认跳过停用的 watch，`--all` 包含停用项，`--watch N` 指定项无论是否停用都建）；`deleted` 条目单列「已消失（本地留底）」区块。
 - **账本**：SQLite（`watches` / `items`），状态 `pending → downloading → done / failed / deleted`，失败下一轮重试，最多 3 次。
@@ -76,9 +81,11 @@ Windows 上如果没有 ffmpeg：下载 ffmpeg 解压后把 `ffmpeg.exe` 所在�
 bingpopo login                                   # 扫码登录（可选；收藏夹必需）
 bingpopo status                                  # 登录是否有效、追更项与账本统计
 bingpopo add https://space.bilibili.com/2        # 追一个 UP 主：当前投稿记为已见，之后有新才下
+bingpopo add https://space.bilibili.com/2 --audio-only          # 音频模式：只要声音 + 封面，不下视频
 bingpopo add "https://space.bilibili.com/12345/favlist?fid=67890"   # 追一个收藏夹
 bingpopo add https://space.bilibili.com/2 --backfill   # 例外：把当前可见内容全部补下
 bingpopo list
+bingpopo mode 1 video                            # 切换追更项模式：audio（音频模式）↔ video（默认）
 bingpopo once                                    # 扫一轮并下载新条目
 bingpopo run --interval 1200                     # 常驻：每 20 分钟一轮，Ctrl-C 退出
 bingpopo index                                   # 手动重建启用 watch 的 索引.md（--all 包含停用项）
@@ -109,8 +116,9 @@ bingpopo once --scan-only                        # 只扫描入账，不下载�
 |---|---|
 | `login` | 扫码登录，Cookie 保存到 `<data-dir>/cookies.json` |
 | `status [--json] [--offline]` | 显示登录是否有效、追更项、账本统计 |
-| `add <url> [--name N] [--backfill] [--no-fetch]` | 添加 UP 主空间或收藏夹；默认只记基线、不下载历史 |
-| `list [--json]` | 列出追更项 |
+| `add <url> [--name N] [--backfill] [--no-fetch] [--audio-only]` | 添加 UP 主空间或收藏夹；默认只记基线、不下载历史；`--audio-only` = 音频模式（只下音频 `.m4a` + 封面，不下视频；不带这个开关时用 config 的 `download.audio_only` 作默认，带了以开关为准） |
+| `list [--json]` | 列出追更项（「模式」列：音频 / 视频） |
+| `mode <id> <audio\|video>` | 切换追更项下载模式：`audio` = 音频模式（只下音频 `.m4a` + 封面），`video` = 视频 + 音频（默认）。只影响之后的下载，已下载的文件不转换、不删除 |
 | `remove <id>` | 移除追更项与账本（不删已下载文件） |
 | `index [--watch N] [--all]` | 重建 watch 根目录下的 `索引.md`：默认只重建启用的 watch；`--all` 包含停用（enabled=0）项；`--watch N` 只重建指定项（无论是否停用） |
 | `once [--scan-only]` | 扫描一轮并下载；有追更项扫描失败时退出码 1（其余项仍会继续处理） |
@@ -166,6 +174,23 @@ downloads/
 - 旧版本/自定义模板下载的文件不会被移动或删除；新布局只影响之后的下载。
 - 修改 `download.template` / `download.filename` 可自定义布局，详见下文。
 
+#### 音频模式（`--audio-only` / `mode <id> audio`）的落盘差异
+
+目录结构和上面完全一样，只有这几点不同：
+
+```
+downloads/碧诗/2026-07/2026-07-12 帮不帮？ [BV1ujNV6qEXg]/
+├── P01.m4a                    # 多P：每P一个 .m4a（命名规则同普通追更项）
+├── P02 幕后花絮.m4a
+├── info.json                  # 带 "mode": "audio_only"，stream 里只有 audio
+└── P01.cover.jpg              # 封面照下（每P与对应 .m4a 同目录同名）
+```
+
+- 成品扩展名固定 `.m4a`（`download.container` 的 mp4/mkv 对它无效；文件名模板里写了 `.mp4`/`.mkv` 会替换成 `.m4a`）。
+- 不产出 `.danmaku.xml` / `.srt`；封面 `.cover.jpg` 照下（`download.cover=false` 时仍按配置不抓）。
+- DASH 音频流（fMP4）原样直存，**不重编码、不用 ffmpeg**；实测真实 B 站视频（213 秒）最佳音频流 30280 直存 `.m4a` 为 5.4MB，`ffprobe` 识别为 `mov,mp4,m4a` 容器、AAC-LC 48kHz 立体声，全片解码无错误。
+- 老视频没有 DASH 音频流（只有合成流 `durl`）时：整段下到 `<成品名>.durl.mp4` → `ffmpeg -map 0:a:0 -c copy` 只抽音轨 → 删临时文件。
+
 **多P 文件名规则**（`download.filename` 留空时的自动命名）：`P{NN} {part}`，但如果分P名被判为「乱名」则省略 `{part}`，只用 `P{NN}`。判为乱名的规则（`archive.is_meaningful_part_name`）：
 
 1. 空或全空白；
@@ -206,6 +231,7 @@ downloads/
 ```
 
 - 状态：`已下`（done）/ `待下`（pending、downloading）/ `失败`（failed）/ `已消失`（deleted，单独区块）。
+- 音频模式的追更项在头部多一行 `- 模式：仅音频（只下音频 .m4a + 封面，不下视频）`（紧跟在 `- 启用` 之后），其余列与区块不变。
 - 正常条目按日期倒序；多P条目每P一行，标题后附 `· P{NN}`，分P名正常时再附 ` {part}`（乱名不显示）。
 - 每次 `once` / `run` 里账本有变化（新入队、完成、失败、deleted、中断恢复）就重写对应 watch 的索引；`bingpopo index [--watch N] [--all]` 可随时手动重建：
   - 默认只重建**启用**（enabled=1）的 watch，**跳过停用的 watch**（其索引文件保持原样）；
@@ -247,7 +273,18 @@ downloads/
 }
 ```
 
-单P 时顶层还会平铺 `page / parts / cid / part / duration / url / file / stream / extras / downloaded_at / fetched_at`。已存在成品再次触发下载时也会补齐/刷新 `info.json`。
+单P 时顶层还会平铺 `page / parts / cid / part / duration / url / file / stream / extras / mode / downloaded_at / fetched_at`。已存在成品再次触发下载时也会补齐/刷新 `info.json`（上次记下的 `stream` 选流信息会保留，不会被复用时的空值抹掉）。
+
+**音频模式条目**：顶层与 `pages` 每页都带 `"mode": "audio_only"`，`file` 是 `.m4a`，`stream` 里只有 `audio`、没有 `video`，`extras` 只有 `cover`（没有 danmaku/subtitle）：
+
+```json
+{
+  "mode": "audio_only",
+  "file": "标题.m4a",
+  "stream": {"audio": {"id": 30280, "bandwidth": 203786, "codecs": "mp4a.40.2"}},
+  "extras": {"cover": "标题.cover.jpg"}
+}
+```
 
 ---
 
@@ -265,6 +302,7 @@ downloads/
     "codec": "auto",
     "audio_quality": 0,
     "container": "mp4",
+    "audio_only": false,
     "template": "{year}-{month}/{year}-{month}-{day} {title} [{bvid}]",
     "filename": "",
     "danmaku": true,
@@ -294,7 +332,8 @@ downloads/
 | `download.quality` | `0` | 画质 qn：`0` 最高可用；`80`=1080P、`64`=720P、`32`=480P、`16`=360P |
 | `download.codec` | `"auto"` | `auto`（优先 HEVC）/ `avc` / `hevc` / `av1` |
 | `download.audio_quality` | `0` | 音质 id：`0` 最高码率（30280=192K、30232=132K、30216=64K） |
-| `download.container` | `"mp4"` | `mp4` 或 `mkv` |
+| `download.container` | `"mp4"` | `mp4` 或 `mkv`（音频模式的 `.m4a` 不受它影响） |
+| `download.audio_only` | `false` | 音频模式默认值：`true` 时 `add` 不带 `--audio-only` 也按音频模式新建追更项；带 `--audio-only` 以开关为准；已有追更项用 `mode <id> audio\|video` 切换 |
 | `download.template` | 归档布局（见上） | 相对 `<下载根>/<watch 名>/` 的**目录模板**，可含 `/` 分多级；空串 = 直接放 watch 根目录 |
 | `download.filename` | `""` | **文件名模板**；留空自动：单P `{title}`，多P `P{p:02d} {part}` |
 | `download.danmaku` / `subtitle` / `cover` | `true` | 是否保存弹幕 XML / 字幕 SRT / 封面原图（与视频同目录同名） |
@@ -337,7 +376,7 @@ downloads/
 
 ### 账本与状态
 
-`watches`：`id / kind(up|fav) / target_id / name / added_at / enabled / baseline / last_poll_at / last_error`。`baseline` 为 JSON：UP 主 `{"pubdate": N}`、收藏夹 `{"bvids": [...]}`，或 `{"pending": true}` 表示「基线待建立」。
+`watches`：`id / kind(up|fav) / target_id / name / added_at / enabled / audio_only / baseline / last_poll_at / last_error`。`audio_only` 为 `1` 表示该追更项处于音频模式（只下音频 `.m4a` + 封面），默认 `0`（视频模式）。`baseline` 为 JSON：UP 主 `{"pubdate": N}`、收藏夹 `{"bvids": [...]}`，或 `{"pending": true}` 表示「基线待建立」。
 
 `items`：`watch_id / bvid / cid / page / parts / title / part / up_name / up_mid / cover / pubdate / duration / status / file_path / error / attempts / first_seen / last_seen / downloaded_at`，唯一约束 `(watch_id, bvid, cid, page)`。
 
@@ -351,7 +390,7 @@ pending ──> downloading ──> done
 - 服务启动 / 每轮开始时，上次进程中断遗留的 `downloading` 会转为 `failed`（`attempts` 不增加）并在本轮重试。
 - 下载时如果成品文件已存在且非空，直接视为成功并补附属文件与 `info.json`，不重复下载。
 - 收藏夹里 `deleted` 的条目如果之后又出现：账本保持 `deleted`（视为已归档，文件还在），不会重新下载。
-- 旧版本 state.db 自动迁移（`items.up_mid` 列）。
+- 旧版本 state.db 自动迁移（`items.up_mid`、`watches.audio_only` 列）：旧库打开即补列，已有追更项默认视频模式（`audio_only=0`），无需手工操作。
 
 ### Webhook
 
@@ -396,6 +435,8 @@ pending ──> downloading ──> done
 - 收藏夹条目非常多（超过 `poll.max_fav_pages` 页）时：拿不到完整列表 → 不建立基线（保持 `pending`）也不做 deleted 判定；需调大页数上限或 `--backfill`。
 - 不删除、不移动、不改名本地文件；`remove` 只删账本；模板改动只影响之后的新下载，旧布局文件原样保留。
 - 未登录可下公开内容，但画质/收藏夹受账号权限限制；不绕过付费或大会员限制。
+- 音频模式只保存音频原流（AAC `.m4a`，不转码成 mp3 / flac、不改码率）；想换音质用 `download.audio_quality` 选 30280/30232/30216。没有 DASH 音频流的老视频（只有 `durl` 合成流）仍需 ffmpeg 抽音轨，且会先下完整段合成流。
+- 音频模式切换（`mode` / `--audio-only`）只影响之后的下载：已下载的 `.mp4` / `.m4a` 不转换、不删除；同一追更项中途切模式，旧条目保留原文件。
 - 通知只有通用 webhook，未内置各 IM 的专用格式。
 
 ---
@@ -404,11 +445,11 @@ pending ──> downloading ──> done
 
 ```bash
 pip install -e ".[dev]"
-pytest                      # 168 个测试，全部 mock，不联网
+pytest                      # 197 个测试，全部 mock，不联网
 ```
 
 - 源码：`bingpopo/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别与基线、`scheduler.py` 轮询/下载调度、`archive.py` 归档布局（`info.json` / `索引.md` / 分P乱名判定）、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
-- 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、默认/待建立基线、收藏夹 deleted 标记、未拉全不误标、重试上限、归档布局与模板、分P乱名判定与文件名回退、`info.json`、`索引.md` 生成/按需重写/`index` 默认跳过停用项、下载流水线、webhook（本地 HTTP 服务）、CLI 参数与各命令。
+- 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、默认/待建立基线、收藏夹 deleted 标记、未拉全不误标、重试上限、归档布局与模板、分P乱名判定与文件名回退、`info.json`、`索引.md` 生成/按需重写/`index` 默认跳过停用项、下载流水线、音频模式（`--audio-only` 参数与 config 默认值、`mode` 切换、只下音频不 merge、`.m4a` 命名、多P、`durl` 抽音轨回退、无音频报错、`info.json` 的 `mode`/`stream`、`索引.md` 模式行、旧库 `watches.audio_only` 迁移）、webhook（本地 HTTP 服务）、CLI 参数与各命令。
 
 ---
 
