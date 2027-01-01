@@ -108,6 +108,19 @@ bingpopo-gui                  # 或 python -m bingpopo_gui
 
 **与 CLI 的关系**：同一个仓库、同一位作者、同一份数据约定。GUI 是下载器（解析 / 选画质 / 收藏夹浏览 / 手动下载）；CLI 是常驻后台的追更归档器；GUI 的「追更」页复用 CLI 的 `store / scheduler / watchlist / core` 后端操作同一份账本，两边看到的是同一批追更项与已消失留底。
 
+### 打包 Windows 桌面版（PyInstaller）
+
+仓库自带 onedir 打包与冒烟脚本，需系统 Python 3.11（已装 PySide6 / PySide6-Fluent-Widgets / PyInstaller）；ffmpeg 复用本机已有的 `ffmpeg.exe`：
+
+```bash
+I:\python311\python.exe packaging\build_gui.py
+I:\python311\python.exe packaging\smoke_gui.py "I:\冰魄的软件\冰魄魄GUI\冰魄魄GUI.exe"
+```
+
+- `packaging/build_gui.py`：以 `packaging/entry_gui.py` 为入口打 `--onedir --windowed` 包（带 `app.ico`，含 `bingpopo`、`bingpopo_gui` 与 qfluentwidgets 资源，排除 QtWebEngine / numpy / scipy 等大件）；输出到 `dist\冰魄魄GUI\`，部署到 `I:\冰魄的软件\冰魄魄GUI\`，建快捷方式 `I:\冰魄的软件\冰魄魄 GUI.lnk`，并打 `dist\bingpopo-gui-<版本>-win64.zip`（含 ffmpeg，作 GitHub Release 附件）。
+- `packaging/entry_gui.py`：双击入口；支持 `--version`（窗口模式可用 `BINGPOPO_VERSION_OUT` 指定输出文件），并把同目录 `ffmpeg\ffmpeg.exe` 设为 `BINGPOPO_FFMPEG`。
+- `packaging/smoke_gui.py <exe>`：在隔离的 `%LOCALAPPDATA%` / `%TEMP%` 下验证 `--version`、启动 GUI 核对标题 `冰魄魄 GUI v<版本>`、观察数秒后用 `WM_CLOSE` 正常退出。
+
 ---
 
 ## 快速开始
