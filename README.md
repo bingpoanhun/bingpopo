@@ -2,13 +2,13 @@
 
 # 冰魄魄（bingpopo）
 
-> B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）。
+> B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）+ **冰魄魄 GUI** 桌面下载器（PySide6 + Fluent Design）。
 >
 > 作者 [冰魄暗魂](https://space.bilibili.com/2662258) · [GitHub @bingpoanhun](https://github.com/bingpoanhun) · [仓库源码](https://github.com/bingpoanhun/bingpopo)
 
 你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。下载按「一期一个文件夹」的归档布局落盘，每期带 `info.json` 元数据快照，每个追更项根目录自动维护一份 `索引.md`。只想听声音的追更目标可以开**音频模式**（`bingpopo add <链接> --audio-only`）：只下音频（`.m4a`）+ 封面，不下载视频。
 
-> 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bingpopo 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。v1 只有 CLI，无 GUI。
+> 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bingpopo 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。同一仓库里还有一位桌面搭档 **冰魄魄 GUI（`bingpopo-gui`）**：贴链接解析 / 选画质下载 / 浏览收藏夹，适合手动下单个视频；追更归档交给 CLI（或 GUI 里的「追更」页，见下文）。
 
 ---
 
@@ -30,7 +30,7 @@
 |---|---|---|
 | 使用方式 | 手动贴链接、解析、下载 | 添加 UP 主 / 收藏夹，定时轮询、自动入队 |
 | 核心场景 | 我想下载某个视频 | 追更 + 归档（收藏夹被删也留有账本与文件） |
-| 界面 | 桌面 GUI | 命令行（适合常驻后台、计划任务、小主机） |
+| 界面 | 桌面 GUI | 命令行（适合常驻后台、计划任务、小主机）；同仓库的 冰魄魄 GUI 提供桌面端，并可打开「追更」页操作同一份账本 |
 | 去重与增量 | 以任务为中心 | SQLite 账本，按 `(watch, bvid, cid, page)` 唯一约束去重；UP 主遇已知即停，收藏夹全量比对 |
 | 归档产物 | 视频文件 | 按年月归档的期目录 + `info.json` 元数据快照 + watch 级 `索引.md` |
 | 失败恢复 | 手动重试 | 失败自动下一轮重试（上限 3 次）；分块断点续传；进程中断自恢复 |
@@ -64,7 +64,7 @@
 
 ## 安装
 
-要求：Python ≥ 3.10；ffmpeg（在 `PATH` 中，或用环境变量 `BINGPOPO_FFMPEG` 指定可执行文件）。**运行时零第三方依赖**（纯标准库）。
+要求：Python ≥ 3.10；ffmpeg（在 `PATH` 中，或用环境变量 `BINGPOPO_FFMPEG` 指定可执行文件）。**命令行运行时零第三方依赖**（纯标准库）。
 
 ```bash
 pip install .                # 或开发模式：pip install -e ".[dev]"
@@ -72,6 +72,36 @@ bingpopo --version
 ```
 
 Windows 上如果没有 ffmpeg：下载 ffmpeg 解压后把 `ffmpeg.exe` 所在目录加入 PATH，或 `set BINGPOPO_FFMPEG=D:\tools\ffmpeg\bin\ffmpeg.exe`。
+
+### 冰魄魄 GUI（桌面下载器）
+
+同仓库的 `bingpopo_gui` 是一个基于 **PySide6 + qfluentwidgets** 的 Fluent Design 桌面应用，面向「手动下视频」的场景：
+
+- **解析**：BV/av 号、视频链接、b23.tv 短链、分P、番剧 ep/ss
+- **下载**：选画质（8K / 杜比视界 / HDR / 4K / 1080P60 …）、编码（AVC/HEVC/AV1）、音质、MP4/MKV；多线程分块 + 断点续传 + 暂停继续 + 多任务并行 + 全局限速
+- **收藏**：收藏夹 / 订阅合集 / 稍后再看 / 历史记录，封面卡片网格；分页结果短时缓存 + 下一页预取 + 封面磁盘缓存
+- **追更**（v1.3 起）：在 GUI 里直接管理 bingpopo 账本——粘贴 UP 主空间/收藏夹链接、启用/停用、每项音频模式、立即扫一轮 / 常驻轮询 / 重建索引、查看已消失留底列表
+- **其它**：扫码登录、深/浅色主题、任务队列持久化、可执行文件打包
+
+GUI 运行需要额外依赖（CLI 不需要）：
+
+```bash
+pip install -e ".[gui]"       # 安装 PySide6 与 PySide6-Fluent-Widgets
+bingpopo-gui                  # 或 python -m bingpopo_gui
+```
+
+也可以 `pip install ".[gui]"` 装正式版。ffmpeg 与 CLI 相同：放 `PATH`，或放在程序目录的 `ffmpeg/ffmpeg.exe`。
+
+**数据目录（首次运行自动迁移）**
+
+| 用途 | 位置 | 说明 |
+|---|---|---|
+| GUI 自身设置 / 任务 / 登录态 / 封面缓存 | `%LOCALAPPDATA%\bingpopo-gui\` | `settings.json`、`cookies.json`、`history.json`、`tasks.json`、`cover_cache/`、`qr_tmp.png`；可用环境变量 `BINGPOPO_GUI_DATA_DIR` 覆盖 |
+| 追更账本 / 配置 / 下载 / 日志 | `%LOCALAPPDATA%\bingpopo\`（与 CLI 完全相同） | `state.db`、`config.json`、`downloads/`、`logs/`；和命令行 `bingpopo` 共用，CLI 里 `bingpopo status` 能看到 GUI 追更页的账本 |
+
+旧版「冰魄的B站视频下载助手」的 `settings.json / cookies.json / history.json / tasks.json` 会在首次启动时**自动复制**到 `%LOCALAPPDATA%\bingpopo-gui\`（只补缺失文件，不删除旧目录），用户不用重新登录或重设下载目录。
+
+**与 CLI 的关系**：同一个仓库、同一位作者、同一份数据约定。GUI 是下载器（解析 / 选画质 / 收藏夹浏览 / 手动下载）；CLI 是常驻后台的追更归档器；GUI 的「追更」页复用 CLI 的 `store / scheduler / watchlist / core` 后端操作同一份账本，两边看到的是同一批追更项与已消失留底。
 
 ---
 
@@ -442,6 +472,16 @@ pending ──> downloading ──> done
 ---
 
 ## 开发与测试
+
+运行全部测试（含 GUI 离屏测试，需要安装 `[gui]` 依赖）：
+
+```bash
+pip install -e ".[gui,dev]"
+pytest
+```
+
+GUI 测试使用 `QT_QPA_PLATFORM=offscreen` 与临时数据目录（不会碰真实 Cookie / 任务）。
+
 
 ```bash
 pip install -e ".[dev]"

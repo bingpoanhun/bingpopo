@@ -4,25 +4,29 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bingpopo"
-version = "1.1.0"
-description = "冰魄魄（bingpopo）— B 站 UP 主 / 收藏夹追更归档器：无人值守地跟踪更新、自动下载、收藏夹被删留底"
+version = "1.2.0"
+description = "冰魄魄（bingpopo）— B 站 UP 主 / 收藏夹追更归档器 + 冰魄魄 GUI 下载器"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "冰魄" }]
-keywords = ["bilibili", "archiver", "watcher", "downloader", "cli"]
+authors = [{ name = "冰魄暗魂" }]
+keywords = ["bilibili", "archiver", "watcher", "downloader", "cli", "gui"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Operating System :: OS Independent",
     "Environment :: Console",
+    "Environment :: X11 Applications :: Qt",
     "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Multimedia :: Video",
 ]
 dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+gui = ["PySide6>=6.5", "PySide6-Fluent-Widgets>=1.5"]
+
 
 [project.urls]
 Homepage = "https://github.com/bingpoanhun/bingpopo"
@@ -34,8 +38,14 @@ Issues = "https://github.com/bingpoanhun/bingpopo/issues"
 [project.scripts]
 bingpopo = "bingpopo.cli:main"
 
+[project.gui-scripts]
+bingpopo-gui = "bingpopo_gui.app:main"
+
 [tool.setuptools.packages.find]
 include = ["bingpopo*"]
+
+[tool.setuptools.package-data]
+bingpopo_gui = ["assets/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
