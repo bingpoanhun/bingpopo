@@ -372,3 +372,13 @@ def test_persists_across_reopen(tmp_path):
         assert s2.counts() == {"done": 1}
     finally:
         s2.close()
+
+def test_items_by_status_lists_newest_first(store):
+    wid = store.add_watch("up", "1", "测试UP")
+    a = store.add_item(wid, "BV1", title="第一条")
+    b = store.add_item(wid, "BV2", title="第二条")
+    store.mark_deleted(a)
+    rows = store.items_by_status("deleted")
+    assert [r["id"] for r in rows] == [a]
+    assert rows[0]["title"] == "第一条"
+    assert store.items_by_status("done") == []

@@ -13,6 +13,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+try:  # GUI 依赖是可选 extra：没装 [gui] 时整份 GUI 测试跳过，不影响 CLI 测试
+    import PySide6  # noqa: F401
+    import qfluentwidgets  # noqa: F401
+except ImportError as _missing:
+    import pytest
+    pytest.skip('GUI 依赖未安装（pip install ".[gui]"）：%s' % _missing,
+                allow_module_level=True)
+
 TEST_DATA = tempfile.mkdtemp(prefix='bingpopo_gui_tests_')
 _OLD_ENV = {k: os.environ.get(k) for k in
             ('LOCALAPPDATA', 'BINGPOPO_GUI_DATA_DIR', 'QT_QPA_PLATFORM',
@@ -125,7 +133,7 @@ class FluentUiRegressionTests(unittest.TestCase):
             if hasattr(button, 'text') and button.text().strip()
         ]
         self.assertEqual([button.text() for button in buttons],
-                         ['解析', '下载', '收藏', '设置', '关于'])
+                         ['解析', '下载', '收藏', '追更', '设置', '关于'])
         for index, button in enumerate(buttons):
             with self.subTest(label=button.text()):
                 self.assertEqual(button.objectName(), 'bvdNavItem%d' % index)
@@ -712,6 +720,257 @@ class FluentUiRegressionTests(unittest.TestCase):
         self.assertNotIn('I:\\冰魄下载', app_module.DEFAULT_SETTINGS['download_dir'])
         self.assertEqual(self.window.windowTitle(),
                          '冰魄魄 GUI v%s' % app_module.APP_VERSION)
+
+
+    # ---------- 追更页（复用 bingpopo 账本 / 调度器） ----------
+
+    def test_archive_service_add_watch_baseline_audio_and_duplicate(self):
+        from helpers import FakeClient
+        from bingpopo_gui import archive_page as ap
+        from bingpopo.store import DuplicateWatch
+
+        base = tempfile.mkdtemp(prefix='arch_add_', dir=TEST_DATA)
+        fake = FakeClient()
+        fake.fav_titles[4242] = '测试收藏夹'
+        fake.add_fav(4242, 'BVold1', title='旧视频一')
+        fake.add_fav(4242, 'BVold2', title='旧视频二')
+        service = ap.ArchiveService(fake, data_dir=base, log_to_file=False)
+        try:
+            res = service.add_watch(
+                'https://space.bilibili.com/12345/favlist?fid=4242')
+            self.assertEqual(res['state'], 'ok')
+            self.assertEqual(res['name'], '测试收藏夹')
+            self.assertEqual(res['kind'], 'fav')
+            watch = service.store.get_watch(res['id'])
+            self.assertEqual(watch['audio_only'], 0)
+            import json as _json
+            baseline = _json.loads(watch['baseline'])
+            self.assertEqual(sorted(baseline['bvids']), ['BVold1', 'BVold2'])
+            # 初始索引已生成
+            idx = service.index_path(watch)
+            self.assertTrue(idx.is_file(), '添加后应生成 索引.md')
+
+            with self.assertRaises(DuplicateWatch):
+                service.add_watch(
+                    'https://space.bilibili.com/12345/favlist?fid=4242')
+
+            # 音频模式
+            up = service.add_watch('https://space.bilibili.com/777', audio_only=True)
+            self.assertEqual(up['state'], 'ok')
+            self.assertEqual(service.store.get_watch(up['id'])['audio_only'], 1)
+
+            # 开关 / 删除
+            service.set_enabled(up['id'], False)
+            self.assertEqual(service.store.get_watch(up['id'])['enabled'], 0)
+            service.set_audio_only(up['id'], False)
+            self.assertEqual(service.store.get_watch(up['id'])['audio_only'], 0)
+            self.assertTrue(service.remove_watch(up['id']))
+            self.assertIsNone(service.store.get_watch(up['id']))
+        finally:
+            service.store.close()
+
+    def test_archive_service_huge_fav_skips_baseline_crawl(self):
+        from bingpopo_gui import archive_page as ap
+        from bingpopo.watchlist import is_pending_baseline
+
+        class HugeFavClient:
+            def __init__(self):
+                self.calls = []
+
+            def get_fav_items(self, media_id, pn=1, ps=20, keyword='', order='mtime'):
+                self.calls.append((pn, ps))
+                return {'items': [{'bvid': 'BVx', 'title': 'x'}],
+                        'has_more': True, 'title': '超大收藏夹', 'total': 99999}
+
+        base = tempfile.mkdtemp(prefix='arch_huge_', dir=TEST_DATA)
+        fake = HugeFavClient()
+        service = ap.ArchiveService(fake, data_dir=base, log_to_file=False)
+        try:
+            res = service.add_watch(
+                'https://space.bilibili.com/1/favlist?fid=999', backfill=False)
+            self.assertEqual(res['state'], 'pending')
+            self.assertIn('超过基线上限', res['warning'])
+            self.assertEqual(fake.calls, [(1, 1)], '超大收藏夹只探一次元信息，不翻页建基线')
+            watch = service.store.get_watch(res['id'])
+            self.assertTrue(is_pending_baseline(watch['baseline']))
+        finally:
+            service.store.close()
+
+    def test_archive_service_round_scan_only_enqueues_new_items(self):
+        from helpers import FakeClient
+        from bingpopo_gui import archive_page as ap
+
+        base = tempfile.mkdtemp(prefix='arch_round_', dir=TEST_DATA)
+        fake = FakeClient()
+        fake.add_space_video(888, 'BVnew1', title='新投稿一', pages=1)
+        service = ap.ArchiveService(fake, data_dir=base, log_to_file=False)
+        service.cfg['poll']['page_delay_s'] = 0
+        service.save_config()
+        try:
+            res = service.add_watch('https://space.bilibili.com/888', backfill=True)
+            self.assertEqual(res['state'], 'backfill')
+            round_res = service.run_round(scan_only=True)
+            self.assertTrue(round_res.ok, round_res.errors)
+            self.assertEqual([it['bvid'] for it in round_res.new_items], ['BVnew1'])
+            counts = service.store.counts()
+            self.assertEqual(counts.get('pending'), 1)
+            # 再扫一轮不会重复入账
+            again = service.run_round(scan_only=True)
+            self.assertEqual(len(again.new_items), 0)
+            text = ap.format_round(again)
+            self.assertIn('新入账 0', text)
+            self.assertIn('完成 0', text)
+        finally:
+            service.store.close()
+
+    def test_archive_client_translates_gui_kernel_exceptions(self):
+        from bingpopo import core as bp_core
+        from bingpopo_gui import archive_page as ap
+        from bingpopo_gui import core as gui_core
+
+        class RaisingClient:
+            def __init__(self, exc):
+                self.exc = exc
+
+            def get_fav_items(self, media_id, pn=1, ps=20, keyword='', order='mtime'):
+                raise self.exc
+
+        cases = [
+            (gui_core.LoginRequired('需要登录'), bp_core.LoginRequired),
+            (gui_core.RateLimited('风控'), bp_core.RateLimited),
+            (gui_core.BiliError('接口错误'), bp_core.BiliError),
+        ]
+        for exc, expected in cases:
+            with self.assertRaises(expected):
+                ap.ArchiveClient(RaisingClient(exc)).get_fav_items(1)
+
+    def test_sync_cookies_to_archive_only_when_newer(self):
+        from bingpopo_gui import archive_page as ap
+
+        base = tempfile.mkdtemp(prefix='arch_cookie_', dir=TEST_DATA)
+        gui_cookie = os.path.join(base, 'gui_cookies.json')
+        arc_cookie = os.path.join(base, 'arch', 'cookies.json')
+        with open(gui_cookie, 'w', encoding='utf-8') as f:
+            f.write('[{"name":"SESSDATA","value":"x"}]')
+        self.assertTrue(ap.sync_cookies_to_archive(gui_cookie, arc_cookie))
+        with open(arc_cookie, encoding='utf-8') as f:
+            self.assertIn('SESSDATA', f.read())
+        # 追更目录已有且不比 GUI 旧 → 不再覆盖
+        os.utime(arc_cookie, (time.time() + 5, time.time() + 5))
+        self.assertFalse(ap.sync_cookies_to_archive(gui_cookie, arc_cookie))
+
+    def test_archive_page_table_toggles_and_deleted_list(self):
+        from helpers import FakeClient
+        base = tempfile.mkdtemp(prefix='arch_page_', dir=TEST_DATA)
+        page = app_module.ArchivePage(self.window, data_dir=base,
+                                      cookies_path=os.path.join(base, 'cookies.json'))
+        try:
+            store = page.service.store
+            wid = store.add_watch('up', '321', '测试UP', baseline='{"pubdate":0}')
+            store.add_item(wid, 'BVdel1', title='消失的视频', up_name='测试UP')
+            del_item = [r for r in store.items_by_watch(wid)][0]
+            store.mark_deleted(del_item['id'])
+            page.refresh_ui()
+            self.assertEqual(page.table.rowCount(), 1)
+            self.assertEqual(page.table.item(0, 1).text(), '测试UP')
+            self.assertEqual(page.table.item(0, 2).text(), 'UP主')
+            self.assertEqual(page.table.item(0, 0).checkState(), app_module.Qt.Checked)
+            self.assertIn('追更项 1', page.stats_label.text())
+            self.assertIn('已消失 1', page.stats_label.text())
+            self.assertEqual(page.deleted_table.rowCount(), 1)
+            self.assertEqual(page.deleted_table.item(0, 1).text(), 'BVdel1')
+            self.assertIn('仅账本留底', page.deleted_table.item(0, 3).text())
+
+            # 表格里取消「启用」复选框 → 写回账本
+            page.table.item(0, 0).setCheckState(app_module.Qt.Unchecked)
+            self.assertEqual(store.get_watch(wid)['enabled'], 0)
+            # 打开音频模式 → 写回账本
+            row = page.table.rowCount() - 1
+            page.table.item(row, 4).setCheckState(app_module.Qt.Checked)
+            self.assertEqual(store.get_watch(wid)['audio_only'], 1)
+        finally:
+            page.shutdown()
+            page.deleteLater()
+
+    def test_archive_page_add_via_ui_with_fake_client(self):
+        from helpers import FakeClient
+        base = tempfile.mkdtemp(prefix='arch_ui_', dir=TEST_DATA)
+        page = app_module.ArchivePage(self.window, data_dir=base,
+                                      cookies_path=os.path.join(base, 'cookies.json'))
+        try:
+            fake = FakeClient()
+            fake.fav_titles[555] = '界面添加的收藏夹'
+            fake.add_fav(555, 'BV1', title='视频')
+            page.service.client = fake  # FakeClient 抛的就是 bingpopo 异常
+            page.url_edit.setText('https://space.bilibili.com/1/favlist?fid=555')
+            page.ck_audio.setChecked(True)
+            page.add_watch()
+            deadline = time.time() + 5
+            while ('已添加' not in page.status_label.text()
+                   and time.time() < deadline):
+                self.qt_app.processEvents()
+                time.sleep(0.01)
+            watches = page.service.store.list_watches()
+            self.assertEqual(len(watches), 1)
+            self.assertEqual(watches[0]['name'], '界面添加的收藏夹')
+            self.assertEqual(watches[0]['audio_only'], 1)
+            self.assertIn('已添加', page.status_label.text())
+            self.assertEqual(page.url_edit.text(), '')
+            self.assertEqual(page.table.rowCount(), 1)
+        finally:
+            page.shutdown()
+            page.deleteLater()
+
+    def test_archive_page_round_and_index_buttons_with_fake_client(self):
+        from helpers import FakeClient
+        from bingpopo import core as bp_core
+        base = tempfile.mkdtemp(prefix='arch_btn_', dir=TEST_DATA)
+        page = app_module.ArchivePage(self.window, data_dir=base,
+                                      cookies_path=os.path.join(base, 'cookies.json'))
+        try:
+            fake = FakeClient()
+            fake.add_space_video(4321, 'BVr1', title='待扫的视频', pages=1)
+            page.service.client = fake
+            page.service.cfg['poll']['page_delay_s'] = 0
+            page.service.save_config()
+            wid = page.service.store.add_watch('up', '4321', '扫描目标',
+                                               baseline='{"pubdate":0}')
+            # 只扫描不下载：把 round 换成 scan_only 的封装，避免 FakeClient 缺 get_streams
+            def scan_only_round(**kw):
+                return page.service.scheduler().run_round(scan_only=True)
+            page.service.run_round = lambda scan_only=False: scan_only_round()
+            page.run_once()
+            deadline = time.time() + 5
+            while page._busy and time.time() < deadline:
+                self.qt_app.processEvents()
+                time.sleep(0.01)
+            self.assertFalse(page._busy)
+            self.assertIn('本轮：', page.status_label.text())
+            self.assertEqual(page.service.store.counts().get('pending'), 1)
+            # 重建索引
+            page.rebuild_index()
+            deadline = time.time() + 5
+            while not os.path.isfile(page.service.index_path(
+                    page.service.store.get_watch(wid))) and time.time() < deadline:
+                self.qt_app.processEvents()
+                time.sleep(0.01)
+            self.assertIn('索引', page.status_label.text())
+            self.assertTrue(os.path.isfile(page.service.index_path(
+                page.service.store.get_watch(wid))))
+            # 常驻轮询开关按钮文案
+            page._busy = True  # 防止真的开一轮
+            page.toggle_loop()
+            self.assertTrue(page._loop_enabled)
+            self.assertEqual(page.btn_loop.text(), '常驻轮询：开')
+            page.toggle_loop()
+            self.assertFalse(page._loop_enabled)
+            self.assertEqual(page.btn_loop.text(), '常驻轮询：关')
+            self.assertTrue(bp_core is not None)
+        finally:
+            page._busy = False
+            page.shutdown()
+            page.deleteLater()
+
 
 
 if __name__ == '__main__':

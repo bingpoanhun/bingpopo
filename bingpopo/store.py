@@ -259,6 +259,12 @@ class Store:
             )
         return self._item_query("WHERE i.watch_id = ?", (int(watch_id),))
 
+    def items_by_status(self, status):
+        """按状态列出全部条目（新到旧）；GUI 的「已消失（本地留底）」列表用它。"""
+        return self._item_query(
+            "WHERE i.status = ?", (str(status),), order="ORDER BY i.id DESC"
+        )
+
     def bvid_known(self, watch_id, bvid) -> bool:
         row = self._one(
             "SELECT 1 AS x FROM items WHERE watch_id = ? AND bvid = ? LIMIT 1",

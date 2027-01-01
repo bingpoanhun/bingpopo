@@ -61,11 +61,13 @@ else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 
+from bingpopo import config as bp_config
 from bingpopo_gui import core
 from bingpopo_gui.core import (BiliClient, BiliError, Cancelled, QN_TEXT,
                                fmt_size, fmt_duration, sanitize_filename,
                                fmt_template, pick_video, pick_audio,
                                estimate_size, RateLimiter)
+from bingpopo_gui.archive_page import ArchivePage
 
 try:
     from bingpopo_gui import qr_std
@@ -83,7 +85,7 @@ from qfluentwidgets import (FluentWindow, NavigationItemPosition, FluentIcon,
                             Pivot, SegmentedWidget, TransparentToolButton,
                             FlowLayout, isDarkTheme)
 
-APP_VERSION = '1.2.0'
+APP_VERSION = '1.3.0'
 APP_TITLE = '冰魄魄 GUI'
 APP_ID = 'bingpopo-gui'
 APP_SUBTITLE = 'B 站视频下载助手'
@@ -140,6 +142,8 @@ try:
 except OSError as e:
     diag_exc('创建数据目录', e)
 MIGRATED_FILES_COPIED = migrate_legacy_data(DATA_DIR)
+# 追更账本的目录与命令行 bingpopo 完全一致（默认 %LOCALAPPDATA%\bingpopo，GUI 与 CLI 共用）
+ARCHIVE_DATA_DIR = bp_config.resolve_data_dir()
 SETTINGS_PATH = os.path.join(DATA_DIR, 'settings.json')
 COOKIES_PATH = os.path.join(DATA_DIR, 'cookies.json')
 HISTORY_PATH = os.path.join(DATA_DIR, 'history.json')
@@ -720,12 +724,15 @@ class MainWindow(FluentWindow):
         self.parse_page = ParsePage(self)
         self.dl_page = DownloadPage(self)
         self.fav_page = FavPage(self)
+        self.archive_page = ArchivePage(self, data_dir=ARCHIVE_DATA_DIR,
+                                        cookies_path=COOKIES_PATH)
         self.set_page = SettingsPage(self)
         self.about_page = AboutPage(self)
 
         self.addSubInterface(self.parse_page, FluentIcon.SEARCH, '解析')
         self.addSubInterface(self.dl_page, FluentIcon.DOWNLOAD, '下载')
         self.addSubInterface(self.fav_page, FluentIcon.HEART, '收藏')
+        self.addSubInterface(self.archive_page, FluentIcon.SYNC, '追更')
         self.addSubInterface(self.set_page, FluentIcon.SETTING, '设置')
         self.addSubInterface(self.about_page, FluentIcon.INFO, '关于',
                              NavigationItemPosition.BOTTOM)
@@ -769,8 +776,8 @@ class MainWindow(FluentWindow):
             TableWidget{font-size:15px;}
             ListWidget{font-size:15px;}
         """
-        for _pg in (self.parse_page, self.dl_page, self.fav_page, self.set_page,
-                    self.about_page):
+        for _pg in (self.parse_page, self.dl_page, self.fav_page,
+                    self.archive_page, self.set_page, self.about_page):
             try:
                 _pg.setStyleSheet(_page_qss)
             except Exception:
@@ -831,6 +838,10 @@ class MainWindow(FluentWindow):
             self.loader.shutdown()
         except Exception as e:
             diag_exc('closeEvent:停止封面线程', e)
+        try:
+            self.archive_page.shutdown()
+        except Exception as e:
+            diag_exc('closeEvent:关闭追更页', e)
         super().closeEvent(e)
 
     # ---------- 通用 ----------
@@ -3133,7 +3144,8 @@ class SettingsPage(QWidget):
         btn_save.clicked.connect(self.save)
         btn_row.addWidget(btn_save)
         btn_data = PushButton('打开数据目录', self)
-        btn_data.clicked.connect(lambda: os.startfile(DATA_DIR))
+        btn_data.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(DATA_DIR)))
         btn_row.addWidget(btn_data)
         btn_row.addStretch(1)
         self.save_tip = CaptionLabel('', self)
@@ -3172,6 +3184,12 @@ class SettingsPage(QWidget):
                 os.remove(COOKIES_PATH)
         except Exception as e:
             diag_exc('logout:删除文件', e)
+        try:
+            archive_cookies = str(self.app.archive_page.service.paths.cookies)
+            if os.path.exists(archive_cookies):
+                os.remove(archive_cookies)
+        except Exception as e:
+            diag_exc('logout:删除追更 cookie', e)
         self.app.logged_nav = None
         self.app.parse_page.login_label.setText('未登录')
         self.app.parse_page.btn_login.setText('登录')
@@ -3300,6 +3318,13 @@ def _on_login(self, nav):
             self.fav_page.ensure_loaded()
     except Exception as e:
         diag_exc('登录后加载收藏页', e)
+    try:
+        # 把 GUI 登录态同步给追更数据目录（终端里的 bingpopo 也直接可用）
+        self.archive_page.sync_cookies()
+        if self.archive_page.isVisible():
+            self.archive_page.refresh_ui()
+    except Exception as e:
+        diag_exc('登录后同步追更登录态', e)
 
 
 def _sort_tasks(self, mode):
