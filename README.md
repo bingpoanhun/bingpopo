@@ -1,6 +1,6 @@
 <img src="assets/icon.png" width="88" alt="冰魄魄方舟">
 
-# 冰魄魄方舟（ShadowFrost）
+# 冰魄魄方舟（Bingpopo Ark）
 
 ![version](https://img.shields.io/badge/version-1.5.0-58a6ff)
 ![license](https://img.shields.io/badge/license-MIT-3da639)
@@ -42,7 +42,7 @@ B 站 UP 主空间与收藏夹的命令行追更归档器（`bingpopo`），附�
 
 ## 安装
 
-**桌面版（Windows）**：从 [Releases](https://github.com/bingpoanhun/bingpopo/releases/latest) 下载 `shadowfrost-v1.5.0-win64.zip`，解压后运行 `冰魄魄方舟.exe`。包是 onedir 打包，自带 ffmpeg，不需要装 Python。
+**桌面版（Windows）**：从 [Releases](https://github.com/bingpoanhun/bingpopo/releases/latest) 下载 `bingpopo-ark-v1.5.0-win64.zip`，解压后运行 `冰魄魄方舟.exe`。包是 onedir 打包，自带 ffmpeg，不需要装 Python。
 
 **命令行**：需要 Python 3.10 及以上和 ffmpeg（放在 PATH 里，或用环境变量 `BINGPOPO_FFMPEG` 指定路径；没装 ffmpeg 时 m4a 原流音频仍可直存，视频封装需要它）。
 

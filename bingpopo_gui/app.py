@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-冰魄魄方舟（ShadowFrost）· B 站视频下载助手
+冰魄魄方舟（Bingpopo Ark）· B 站视频下载助手
 ================================================================
 界面栈：PySide6 + qfluentwidgets
 内核复用 bingpopo_gui/core.py（纯标准库）+ ffmpeg
@@ -90,7 +90,7 @@ from qfluentwidgets import (FluentWindow, NavigationItemPosition, FluentIcon,
                             FlowLayout, isDarkTheme)
 
 APP_TITLE = '冰魄魄方舟'
-APP_EN_TITLE = 'ShadowFrost'
+APP_EN_TITLE = 'Bingpopo Ark'
 APP_ID = 'bingpopo-gui'
 APP_SUBTITLE = 'B 站视频下载助手'
 APP_GITHUB = 'https://github.com/bingpoanhun/bingpopo'
@@ -3570,7 +3570,7 @@ class AboutPage(QWidget):
         cl = QVBoxLayout(card)
         cl.setContentsMargins(24, 20, 24, 20)
         cl.setSpacing(8)
-        cl.addWidget(SubtitleLabel('冰魄魄方舟（ShadowFrost）  v%s' % APP_VERSION, card))
+        cl.addWidget(SubtitleLabel('冰魄魄方舟（Bingpopo Ark）  v%s' % APP_VERSION, card))
         cl.addWidget(CaptionLabel(
             'B 站视频下载助手 · Fluent 版 · PySide6 + qfluentwidgets', card))
         creator = PushButton('打开创作者主页：冰魄暗魂 / ShadowFrost', card)

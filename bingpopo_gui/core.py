@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-冰魄魄方舟（ShadowFrost / bingpopo-gui）· 下载内核
+冰魄魄方舟（Bingpopo Ark / bingpopo-gui）· 下载内核
 ================================================================
 使用纯 Python 标准库 + ffmpeg 实现：
 

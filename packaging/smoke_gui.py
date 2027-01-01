@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""冰魄魄方舟（ShadowFrost）冻结版冒烟验收：``--version`` + 桌面会话首窗 + 退出。
+"""冰魄魄方舟（Bingpopo Ark）冻结版冒烟验收：``--version`` + 桌面会话首窗 + 退出。
 
 用法::
 

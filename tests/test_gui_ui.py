@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""冰魄魄方舟（ShadowFrost）的离线 UI 回归与提速测试（offscreen，隔离数据目录）。"""
+"""冰魄魄方舟（Bingpopo Ark）的离线 UI 回归与提速测试（offscreen，隔离数据目录）。"""
 import os
 import shutil
 import sys
@@ -914,7 +914,7 @@ class FluentUiRegressionTests(unittest.TestCase):
 
     def test_branding_and_data_dir(self):
         self.assertEqual(app_module.APP_TITLE, '冰魄魄方舟')
-        self.assertEqual(app_module.APP_EN_TITLE, 'ShadowFrost')
+        self.assertEqual(app_module.APP_EN_TITLE, 'Bingpopo Ark')
         self.assertNotIn('冰魄的B站视频下载助手', app_module.APP_TITLE)
         self.assertTrue(os.path.normpath(app_module.DATA_DIR).endswith('bingpopo-gui'))
         self.assertNotIn('I:\\冰魄下载', app_module.DEFAULT_SETTINGS['download_dir'])

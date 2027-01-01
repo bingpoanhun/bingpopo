@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""冰魄魄方舟（ShadowFrost / bingpopo-gui）：PySide6 + qfluentwidgets 桌面端。
+"""冰魄魄方舟（Bingpopo Ark / bingpopo-gui）：PySide6 + qfluentwidgets 桌面端。
 
 与 ``bingpopo`` 命令行共用同一个仓库与数据约定：
 

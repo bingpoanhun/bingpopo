@@ -1,4 +1,4 @@
-﻿冰魄魄方舟（ShadowFrost）更新日志
+﻿冰魄魄方舟（Bingpopo Ark）更新日志
 ================================
 
 v1.5.0 · 2027-01-01
@@ -6,9 +6,10 @@ v1.5.0 · 2027-01-01
 - 扩展名按音轨 codecs 判定：AAC → .m4a、FLAC（Hi-Res 无损）→ .flac、杜比 ec-3 → .m4a（MP4 容器合法）；原流已是 FLAC 时 m4a / flac 两档都直接落 .flac 不重编码；pick_audio 仍取最高码率（含 Hi-Res / 杜比音轨）。
 - info.json 的 stream.audio 增加 codec / format 字段。
 - README 音频模式节补全格式 / 音质 / 体积说明（实测 109 秒视频 4K HEVC 72.9 MB → 音频 4.3 MB）；新增 pytest 用例（codec→扩展名、真实 ffmpeg 转码后可解码、配置校验、默认 m4a 行为不变）。
+- 命名更正：软件英文名统一为 Bingpopo Ark；ShadowFrost 仅是作者冰魄暗魂的英文名（README、docs、pyproject、LICENSE、关于页、仓库描述与 Release 附件名同步更正，附件改为 `bingpopo-ark-v1.5.0-win64.zip`）。
 
 v1.4.0 · 2027-01-01
-- 改名：冰魄魄 GUI → 冰魄魄方舟（英文名 ShadowFrost）。安装目录、exe、快捷方式同步改名；数据目录不变，原有设置/登录态/任务全部保留。
+- 改名：冰魄魄 GUI → 冰魄魄方舟（英文名 Bingpopo Ark）。安装目录、exe、快捷方式同步改名；数据目录不变，原有设置/登录态/任务全部保留。
 - 收藏页提速：
   · 卡片列表改为虚拟化列表（只绘制屏幕上看得到的卡片），切收藏夹/翻页不再重建控件，旧卡片不会残留。
   · 封面加载移出界面线程 + keep-alive 连接复用 + 启动后台预热：修掉了封面一多界面就一顿一顿的卡顿。

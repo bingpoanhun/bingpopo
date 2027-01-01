@@ -178,7 +178,7 @@ def verify_release(version: str):
 
 
 def make_zip(version: str):
-    zip_path = DIST_ROOT / f'shadowfrost-v{version}-win64.zip'
+    zip_path = DIST_ROOT / f'bingpopo-ark-v{version}-win64.zip'
     if zip_path.exists():
         zip_path.unlink()
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -220,7 +220,7 @@ def make_shortcut():
     sc.TargetPath = str(exe)
     sc.WorkingDirectory = str(TARGET)
     sc.IconLocation = str(exe) + ',0'
-    sc.Description = '冰魄魄方舟（ShadowFrost）'
+    sc.Description = '冰魄魄方舟（Bingpopo Ark）'
     sc.Save()
     # Unicode COM 回读核对
     back = sh.CreateShortcut(str(LNK))

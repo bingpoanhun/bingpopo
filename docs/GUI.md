@@ -1,10 +1,10 @@
-# 桌面版：冰魄魄方舟（ShadowFrost）
+# 桌面版：冰魄魄方舟（Bingpopo Ark）
 
 桌面端基于 PySide6 和 qfluentwidgets，包名 `bingpopo_gui`。它负责手动下载：贴链接解析、选画质、下单个视频、浏览收藏夹、管理下载队列；侧边栏的「追更」页复用命令行那套后端，读写同一份数据库、配置和下载目录。
 
 ## 安装与运行
 
-Windows 直接下载 Release 里的 `shadowfrost-v1.5.0-win64.zip`，解压后运行 `冰魄魄方舟.exe`。压缩包里带 ffmpeg，不需要另外装 Python。
+Windows 直接下载 Release 里的 `bingpopo-ark-v1.5.0-win64.zip`，解压后运行 `冰魄魄方舟.exe`。压缩包里带 ffmpeg，不需要另外装 Python。
 
 从源码运行：
 
@@ -72,6 +72,6 @@ I:\python311\python.exe packaging\build_gui.py
 I:\python311\python.exe packaging\smoke_gui.py "I:\冰魄的软件\冰魄魄方舟\冰魄魄方舟.exe"
 ```
 
-- `packaging/build_gui.py`：以 `packaging/entry_gui.py` 为入口打 `--onedir --windowed` 包，带 `app.ico`，收集 `bingpopo`、`bingpopo_gui` 与 qfluentwidgets 资源，排除 QtWebEngine、numpy、scipy 等大件；输出到 `dist\冰魄魄方舟\`，部署到 `I:\冰魄的软件\冰魄魄方舟\`，创建快捷方式，并打 `dist\shadowfrost-v<版本>-win64.zip`（含 ffmpeg，作为 Release 附件）。
+- `packaging/build_gui.py`：以 `packaging/entry_gui.py` 为入口打 `--onedir --windowed` 包，带 `app.ico`，收集 `bingpopo`、`bingpopo_gui` 与 qfluentwidgets 资源，排除 QtWebEngine、numpy、scipy 等大件；输出到 `dist\冰魄魄方舟\`，部署到 `I:\冰魄的软件\冰魄魄方舟\`，创建快捷方式，并打 `dist\bingpopo-ark-v<版本>-win64.zip`（含 ffmpeg，作为 Release 附件）。
 - `packaging/entry_gui.py`：双击入口，支持 `--version`（窗口模式下可用 `BINGPOPO_VERSION_OUT` 指定输出文件），并把同目录 `ffmpeg\ffmpeg.exe` 设为 `BINGPOPO_FFMPEG`。
 - `packaging/smoke_gui.py <exe>`：在隔离的 `%LOCALAPPDATA%` 和 `%TEMP%` 下验证 `--version`、启动 GUI 核对标题 `冰魄魄方舟 v<版本>`、观察数秒后发送 `WM_CLOSE` 正常退出。

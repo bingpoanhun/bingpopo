@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""冰魄魄方舟（ShadowFrost）的 PyInstaller 入口脚本。
+"""冰魄魄方舟（Bingpopo Ark）的 PyInstaller 入口脚本。
 
 * 双击：正常启动 ``bingpopo_gui`` 图形界面；
 * ``--version``：只输出版本号（窗口模式没有控制台时，可用环境变量
