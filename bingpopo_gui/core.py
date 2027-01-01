@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-冰魄魄 GUI（bingpopo-gui）· 下载内核
+冰魄魄方舟（ShadowFrost / bingpopo-gui）· 下载内核
 ================================================================
 使用纯 Python 标准库 + ffmpeg 实现：
 
@@ -17,6 +17,7 @@
 ================================================================
 """
 import hashlib
+import http.client
 import http.cookiejar
 import json
 import os
@@ -204,6 +205,62 @@ def _headers(referer=REFERER):
 # 客户端
 # --------------------------------------------------------------------------
 
+# 封面 CDN 常用主机（B 站图片会分流到 i0/i1/i2）
+COVER_POOL_HOSTS = ('i0.hdslb.com', 'i1.hdslb.com', 'i2.hdslb.com')
+# TLS 握手在 CPython 里会持有 GIL 约 25~40ms；同一时刻只让一个线程握手，
+# 避免 8 个封面线程同时握手把 GUI 主线程卡 0.3s+。
+_CONNECT_LOCK = threading.Lock()
+
+
+class _KeepAlivePool:
+    """线程安全的 HTTPS keep-alive 连接池（按 host 分桶）。"""
+
+    def __init__(self, max_idle_per_host=8, idle_ttl=50):
+        self._lock = threading.Lock()
+        self._idle = {}
+        self.max_idle_per_host = max_idle_per_host
+        self.idle_ttl = idle_ttl
+
+    def acquire(self, host, timeout=15):
+        now = time.time()
+        with self._lock:
+            lst = self._idle.get(host) or []
+            while lst:
+                conn, ts = lst.pop()
+                if now - ts <= self.idle_ttl and conn.sock is not None:
+                    conn._from_pool = True
+                    return conn
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        conn = http.client.HTTPSConnection(host, timeout=timeout)
+        conn._from_pool = False
+        return conn
+
+    def release(self, host, conn):
+        conn._from_pool = False
+        with self._lock:
+            lst = self._idle.setdefault(host, [])
+            if len(lst) < self.max_idle_per_host:
+                lst.append((conn, time.time()))
+                return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def close_all(self):
+        with self._lock:
+            for lst in self._idle.values():
+                for conn, _ in lst:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+            self._idle.clear()
+
+
 class BiliClient:
     def __init__(self, cookie_path=None):
         self.cj = http.cookiejar.CookieJar()
@@ -255,6 +312,82 @@ class BiliClient:
         if text[:300].lstrip().startswith('<'):
             raise RateLimited('接口返回 HTML（风控拦截页），稍等几分钟再试')
         return code, text, headers
+
+    def get_pooled(self, url, timeout=15):
+        """抓公开静态资源（封面）：走共享 keep-alive HTTPS 连接池。
+
+        实测（2026-01，本机 Python 3.11）：每次新建 HTTPS 连接做 TLS 握手会
+        持有 GIL 约 25~40ms；8 个封面线程同时握手会把 GUI 主线程卡 0.3s。
+        连接池复用连接，握手在 _CONNECT_LOCK 下串行（每次最多卡 ~25ms）；
+        启动时 prewarm_cover_connections() 先把常用封面 CDN 的连接建好。
+        """
+        p = urllib.parse.urlparse(url)
+        host = p.hostname
+        if p.scheme != 'https' or not host:
+            code, body, hdr = self._get(url, binary=True, timeout=timeout)
+            return body
+        pool = getattr(self, 'cover_pool', None)
+        if pool is None:
+            pool = _KeepAlivePool()
+            self.cover_pool = pool
+        path = p.path or '/'
+        if p.query:
+            path += '?' + p.query
+        headers = {
+            'User-Agent': UA,
+            'Referer': REFERER,
+            'Accept': '*/*',
+            'Connection': 'keep-alive',
+        }
+        last_err = None
+        for attempt in (0, 1):
+            conn = pool.acquire(host, timeout=timeout)
+            reused = getattr(conn, '_from_pool', False)
+            try:
+                if not reused:
+                    with _CONNECT_LOCK:
+                        if conn.sock is None:
+                            conn.connect()      # TLS 握手串行做，避免并发握手卡 UI
+                conn.request('GET', path, headers=headers)
+                resp = conn.getresponse()
+                body = resp.read()
+                status = resp.status
+                if resp.will_close:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                else:
+                    pool.release(host, conn)
+                if status != 200:
+                    raise BiliError('封面抓取失败 HTTP %s' % status)
+                return body
+            except Exception as e:
+                last_err = e
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                # 复用的旧连接可能已被服务端关掉：换新连接再试一次
+        raise last_err
+
+    def prewarm_cover_connections(self, hosts=None, per_host=4):
+        """在后台线程提前建立封面 CDN 的 keep-alive 连接（GUI 启动时调用）。"""
+        hosts = hosts or COVER_POOL_HOSTS
+        pool = getattr(self, 'cover_pool', None)
+        if pool is None:
+            pool = _KeepAlivePool()
+            self.cover_pool = pool
+        for host in hosts:
+            for _ in range(per_host):
+                try:
+                    conn = http.client.HTTPSConnection(host, timeout=10)
+                    with _CONNECT_LOCK:
+                        conn.connect()
+                    pool.release(host, conn)
+                except Exception as e:
+                    diag_exc('预热封面连接', e)
+                time.sleep(0.05)
 
     def _api(self, url, referer=REFERER):
         # 不再用全局锁把接口请求串行化：封面、下一页预取、列表刷新可以并行。

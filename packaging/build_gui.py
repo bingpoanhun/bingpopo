@@ -3,11 +3,12 @@
 
 用法（系统 Python 3.11，需 PySide6 / PySide6-Fluent-Widgets / PyInstaller）::
 
-    I:\\python311\\python.exe packaging\\build_gui.py
+    I:\python311\python.exe packaging\build_gui.py
 
 流程：PyInstaller onedir 构建 → 拷 ffmpeg / README / LICENSE → 核对包体与
-排除项 → 部署到 ``I:\\冰魄的软件\\冰魄魄GUI\\`` → 建快捷方式
-``I:\\冰魄的软件\\冰魄魄 GUI.lnk`` 并回读 → 打 ZIP 并 testzip。
+排除项 → 部署到 ``I:\冰魄的软件\冰魄魄方舟\`` → 建快捷方式
+``I:\冰魄的软件\冰魄魄方舟.lnk`` 并回读 → 打 ZIP 并 testzip。
+改名（冰魄魄GUI → 冰魄魄方舟）后旧目录与旧快捷方式在部署时改名/清理，不留两个。
 启动冒烟另跑 ``packaging/smoke_gui.py <exe>``。
 """
 from __future__ import annotations
@@ -24,13 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON = Path(r'I:\python311\python.exe')
 ENTRY = ROOT / 'packaging' / 'entry_gui.py'
 ICON = ROOT / 'bingpopo_gui' / 'assets' / 'app.ico'
-NAME = '冰魄魄GUI'
+NAME = '冰魄魄方舟'
+LEGACY_NAME = '冰魄魄GUI'
 
 DIST_ROOT = ROOT / 'dist'
 DIST = DIST_ROOT / NAME
 TARGET_ROOT = Path(r'I:\冰魄的软件')
 TARGET = TARGET_ROOT / NAME
-LNK = TARGET_ROOT / '冰魄魄 GUI.lnk'
+LNK = TARGET_ROOT / '冰魄魄方舟.lnk'
+LEGACY_LNK = TARGET_ROOT / '冰魄魄 GUI.lnk'
 
 FFMPEG_CANDIDATES = [
     ROOT / 'ffmpeg' / 'ffmpeg.exe',
@@ -175,7 +178,7 @@ def verify_release(version: str):
 
 
 def make_zip(version: str):
-    zip_path = DIST_ROOT / f'bingpopo-gui-{version}-win64.zip'
+    zip_path = DIST_ROOT / f'shadowfrost-v{version}-win64.zip'
     if zip_path.exists():
         zip_path.unlink()
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -217,7 +220,7 @@ def make_shortcut():
     sc.TargetPath = str(exe)
     sc.WorkingDirectory = str(TARGET)
     sc.IconLocation = str(exe) + ',0'
-    sc.Description = '冰魄魄 GUI（bingpopo-gui）'
+    sc.Description = '冰魄魄方舟（ShadowFrost）'
     sc.Save()
     # Unicode COM 回读核对
     back = sh.CreateShortcut(str(LNK))
@@ -232,6 +235,20 @@ def make_shortcut():
     return LNK
 
 
+def retire_legacy():
+    """旧名「冰魄魄GUI」目录改名保留（.previous，可回滚），旧快捷方式删掉，别留两个入口。"""
+    legacy_dir = TARGET_ROOT / LEGACY_NAME
+    if legacy_dir.exists():
+        backup = legacy_dir.with_name(legacy_dir.name + '.previous')
+        if backup.exists():
+            shutil.rmtree(backup)
+        legacy_dir.rename(backup)
+        print('legacy dir retired:', backup)
+    if LEGACY_LNK.exists():
+        LEGACY_LNK.unlink()
+        print('legacy lnk removed:', LEGACY_LNK)
+
+
 def main():
     version = read_version()
     ffmpeg = find_ffmpeg()
@@ -240,6 +257,7 @@ def main():
     build(version, ffmpeg)
     zip_path = make_zip(version)
     deploy()
+    retire_legacy()
     lnk = make_shortcut()
     print('DONE')
     print('exe :', TARGET / f'{NAME}.exe')

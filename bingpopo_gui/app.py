@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-冰魄魄 GUI（bingpopo-gui）· B 站视频下载助手
+冰魄魄方舟（ShadowFrost）· B 站视频下载助手
 ================================================================
 界面栈：PySide6 + qfluentwidgets
 内核复用 bingpopo_gui/core.py（纯标准库）+ ffmpeg
@@ -21,12 +21,15 @@ import threading
 import time
 from collections import OrderedDict
 
-from PySide6.QtCore import Qt, QTimer, Signal, QObject, QSize, QUrl
-from PySide6.QtGui import QPixmap, QIcon, QColor, QImage, QFont, QDesktopServices
+from PySide6.QtCore import (Qt, QTimer, Signal, QObject, QSize, QUrl,
+                            QAbstractListModel, QModelIndex, QRectF)
+from PySide6.QtGui import (QPixmap, QIcon, QColor, QImage, QFont, QDesktopServices,
+                           QPainter, QPainterPath, QPen, QFontMetrics)
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QFrame, QSizePolicy, QTableWidgetItem,
                                QAbstractItemView, QHeaderView, QFileDialog,
-                               QDialog, QListWidgetItem, QStackedWidget)
+                               QDialog, QListWidgetItem, QStackedWidget,
+                               QListView, QStyledItemDelegate, QStyleOptionViewItem)
 
 
 # ---------- 静默失败留痕 ----------
@@ -85,8 +88,9 @@ from qfluentwidgets import (FluentWindow, NavigationItemPosition, FluentIcon,
                             Pivot, SegmentedWidget, TransparentToolButton,
                             FlowLayout, isDarkTheme)
 
-APP_VERSION = '1.3.1'
-APP_TITLE = '冰魄魄 GUI'
+APP_VERSION = '1.4.0'
+APP_TITLE = '冰魄魄方舟'
+APP_EN_TITLE = 'ShadowFrost'
 APP_ID = 'bingpopo-gui'
 APP_SUBTITLE = 'B 站视频下载助手'
 APP_GITHUB = 'https://github.com/bingpoanhun/bingpopo'
@@ -205,7 +209,7 @@ FAV_ORDER = {'按收藏时间': 'mtime', '按投稿时间': 'pubtime', '按播�
 # 收藏夹列表/页缓存的有效期（秒）与最多缓存的页数（用于切回复用 + 下一页预取）
 FAV_CACHE_TTL = 120
 FAV_CACHE_MAX = 24
-FAV_PAGE_SIZE = 20          # B 站 fav/resource/list 接口实测上限 40；首屏保持 20 更轻
+FAV_PAGE_SIZE = 40          # B 站 fav/resource/list 接口实测上限 40（与 Bili23 一致）；6542 条只需 164 页
 
 
 TASKS_PATH = os.path.join(DATA_DIR, 'tasks.json')
@@ -441,37 +445,51 @@ BUS = Bus()
 # ==========================================================================
 
 class CoverLoader(QObject):
-    """封面加载：内存 LRU + 磁盘缓存 + 有上限的后台工作线程 + 优先级队列。
+    """封面加载：内存 LRU + 磁盘缓存 + 常驻后台工作线程（v1.4.0 重构）。
 
-    旧实现每张封面新起一个线程、各自新建连接、反复重下。现在：
-      * MAX_WORKERS 个常驻工作线程消费优先级队列（首屏卡片 priority=0）；
-      * 内存缓存按 (url,尺寸) 去重，磁盘缓存放 DATA_DIR/cover_cache
-        （文件名 = sha1(url|尺寸)，30 天未用自动清理），切回看过的页秒出；
-      * request() 命中内存/磁盘缓存时同步 emit，卡片首帧就能带封面。
+    旧版（≤1.3.1）在 UI 线程做三件重活，实测把界面拖出明显卡顿：
+      1. request() 里同步 os.path.isfile/读盘并同步 emit → 切回看过的页时 20 张封面
+         在 UI 线程里连环解码，一帧卡 0.5s+；
+      2. 12 个网络线程一边抓图，UI 线程一边逐张入队/解码，抢 GIL 导致 20 张封面
+         入队 0.44s、178 张（稍后再看）连卡 4s；
+      3. 每张封面在 UI 线程从 PNG 解码（约 8ms/张）。
+    现在：request()/request_many() 只查内存 + 入队（微秒级）；磁盘读取、网络抓取、
+    PNG 解码全在工作线程，结果以 QImage 走 Qt 队列信号回 UI 线程，UI 只做
+    QPixmap.fromImage + 存内存 LRU（256 张）。同一 (url, 尺寸) 只排一次任务，
+    多张卡片共享结果。
     """
-    loaded = Signal(str, bytes)
-    MAX_WORKERS = 12
-    MAX_MEM_ITEMS = 800
+    loaded = Signal(str, QImage)
+    failed = Signal(str)
+    _done = Signal(str, str, int, int, QImage)   # 工作线程 → UI 线程
+    _failed = Signal(str, str, int, int)
+    MAX_WORKERS = 8
+    MAX_MEM_ITEMS = 256
     DISK_TTL_SECONDS = 30 * 86400
+    FAIL_BACKOFF_SECONDS = 60
 
     def __init__(self, client, parent=None, cache_dir=None):
         super().__init__(parent)
         self.client = client
-        self.pending = set()
-        self.cache = OrderedDict()   # 卡片 key -> png bytes（bind_cover 兼容）
-        self._mem = OrderedDict()    # (url, w, h) -> png bytes
-        self._disk_dir = cache_dir or COVER_CACHE_DIR
+        self.pending = set()            # 等待中的卡片 key
+        self.cache = OrderedDict()      # (url, w, h) -> QPixmap（只在 UI 线程读写）
+        self._waiters = {}              # (url, w, h) -> [key, ...]
+        self._waiting_keys = {}         # key -> (url, w, h)
+        self._failed_until = {}         # (url, w, h) -> 失败后暂缓重试的时间戳
         self._queue = []
         self._seq = 0
         self._cv = threading.Condition()
         self._workers = []
         self._closed = False
-        self._lock = threading.Lock()
+        self._disk_dir = cache_dir or COVER_CACHE_DIR
         try:
             os.makedirs(self._disk_dir, exist_ok=True)
         except OSError as e:
             diag_exc('CoverLoader:创建封面缓存目录', e)
-        self._prune_disk_cache()
+        # 清理过期缓存放到后台线程，别占启动时间
+        threading.Thread(target=self._prune_disk_cache, name='cover-prune',
+                         daemon=True).start()
+        self._done.connect(self._on_done)
+        self._failed.connect(self._on_failed)
 
     @staticmethod
     def _resize_url(url, w, h):
@@ -496,45 +514,63 @@ class CoverLoader(QObject):
         except OSError as e:
             diag_exc('CoverLoader:遍历封面缓存', e)
 
-    def _remember(self, key, mem_key, data):
-        with self._lock:
-            self.cache[key] = data
-            self.cache.move_to_end(key)
-            while len(self.cache) > self.MAX_MEM_ITEMS:
-                self.cache.popitem(last=False)
-            if mem_key is not None:
-                self._mem[mem_key] = data
-                self._mem.move_to_end(mem_key)
-                while len(self._mem) > self.MAX_MEM_ITEMS:
-                    self._mem.popitem(last=False)
+    # ---------- UI 线程接口 ----------
+
+    def lookup(self, url, w, h):
+        """只查内存 LRU（QPixmap）；命中则刷新热度。不碰磁盘、不发信号。"""
+        pk = (url, int(w), int(h))
+        with self._cv:
+            pix = self.cache.get(pk)
+            if pix is not None:
+                self.cache.move_to_end(pk)
+            return pix
 
     def request(self, key, url, size=(128, 72), priority=0):
-        if not url or key in self.cache or key in self.pending:
+        self.request_many([(key, url, size)], priority=priority)
+
+    def request_many(self, requests, priority=0):
+        """一次提交多张封面：只做内存查表 + 入队，不做磁盘/网络 I/O。
+
+        requests: [(key, url, size=(w, h)), ...]。命中内存的 key 会在释放锁后
+        立即 emit loaded；正在等待同一 (url, 尺寸) 的请求会合并共享一次下载。
+        """
+        if not requests:
             return
-        w, h = int(size[0]), int(size[1])
-        mk = (url, w, h)
-        with self._lock:
-            data = self.cache.get(key) or self._mem.get(mk)
-        if data is None:
-            path = self._disk_path(url, w, h)
-            try:
-                if os.path.isfile(path):
-                    with open(path, 'rb') as f:
-                        data = f.read()
-                    if data[:4] != b'\x89PNG':
-                        data = None
-            except OSError:
-                data = None
-        if data is not None:
-            self._remember(key, mk, data)
-            self.loaded.emit(key, data)
-            return
-        self.pending.add(key)
+        now = time.time()
+        hits = []
+        added = False
         with self._cv:
-            self._seq += 1
-            heapq.heappush(self._queue, (int(priority), self._seq, key, url, w, h))
-            self._ensure_workers_locked()
-            self._cv.notify()
+            for key, url, size in requests:
+                if not url:
+                    continue
+                w, h = int(size[0]), int(size[1])
+                pk = (url, w, h)
+                pix = self.cache.get(pk)
+                if pix is not None:
+                    self.cache.move_to_end(pk)
+                    hits.append((key, pix.toImage()))
+                    continue
+                if key in self._waiting_keys:
+                    continue
+                if now < self._failed_until.get(pk, 0):
+                    continue
+                ws = self._waiters.get(pk)
+                if ws is not None:
+                    ws.append(key)
+                    self._waiting_keys[key] = pk
+                    continue
+                self._waiters[pk] = [key]
+                self._waiting_keys[key] = pk
+                self.pending.add(key)
+                self._seq += 1
+                heapq.heappush(self._queue, (int(priority), self._seq,
+                                             key, url, w, h))
+                added = True
+            if added:
+                self._ensure_workers_locked()
+                self._cv.notify_all()
+        for key, image in hits:
+            self.loaded.emit(key, image)
 
     def _ensure_workers_locked(self):
         self._workers = [t for t in self._workers if t.is_alive()]
@@ -544,6 +580,8 @@ class CoverLoader(QObject):
                                  daemon=True)
             t.start()
             self._workers.append(t)
+
+    # ---------- 工作线程 ----------
 
     def _worker_loop(self):
         while True:
@@ -556,26 +594,82 @@ class CoverLoader(QObject):
                     continue
                 _, _, key, url, w, h = heapq.heappop(self._queue)
             try:
-                self._fetch_one(key, url, w, h)
+                image = self._fetch_image(url, w, h)
             except Exception as e:
                 diag_exc('CoverLoader:抓取封面', e)
-            finally:
-                self.pending.discard(key)
+                image = None
+            if image is not None and not image.isNull():
+                self._done.emit(key, url, w, h, image)
+            else:
+                self._failed.emit(key, url, w, h)
 
-    def _fetch_one(self, key, url, w, h):
-        code, body, hdr = self.client._get(self._resize_url(url, w, h), binary=True)
-        if body[:4] != b'\x89PNG':
-            return
-        self._remember(key, (url, w, h), body)
+    def _fetch_image(self, url, w, h):
+        """工作线程：磁盘缓存 → 网络；返回已解码的 QImage（失败返回 None）。"""
         path = self._disk_path(url, w, h)
+        data = None
         try:
-            tmp = '%s.%s.tmp' % (path, threading.get_ident())
-            with open(tmp, 'wb') as f:
-                f.write(body)
-            os.replace(tmp, path)
+            if os.path.isfile(path):
+                with open(path, 'rb') as f:
+                    data = f.read()
+                if data[:4] != b'\x89PNG':
+                    data = None
         except OSError as e:
-            diag_exc('CoverLoader:写入磁盘缓存', e)
-        self.loaded.emit(key, body)
+            diag_exc('CoverLoader:读磁盘缓存', e)
+            data = None
+        if data is None:
+            target = self._resize_url(url, w, h)
+            pooled = getattr(self.client, 'get_pooled', None)
+            if pooled is not None:
+                body = pooled(target, timeout=15)
+            else:
+                code, body, hdr = self.client._get(target, binary=True)
+            if not body or body[:4] != b'\x89PNG':
+                return None
+            data = body
+            try:
+                tmp = '%s.%s.tmp' % (path, threading.get_ident())
+                with open(tmp, 'wb') as f:
+                    f.write(body)
+                os.replace(tmp, path)
+            except OSError as e:
+                diag_exc('CoverLoader:写入磁盘缓存', e)
+        image = QImage()
+        if not image.loadFromData(data):
+            return None
+        return image
+
+    # ---------- 回 UI 线程 ----------
+
+    def _on_done(self, key, url, w, h, image):
+        pk = (url, int(w), int(h))
+        pix = QPixmap.fromImage(image)
+        with self._cv:
+            keys = self._waiters.pop(pk, [key])
+            for k in keys:
+                self._waiting_keys.pop(k, None)
+                self.pending.discard(k)
+            if not pix.isNull():
+                self.cache[pk] = pix
+                self.cache.move_to_end(pk)
+                while len(self.cache) > self.MAX_MEM_ITEMS:
+                    self.cache.popitem(last=False)
+        if pix.isNull():
+            return
+        for k in keys:
+            self.loaded.emit(k, image)
+
+    def _on_failed(self, key, url, w, h):
+        pk = (url, int(w), int(h))
+        keys = [key]
+        with self._cv:
+            keys = self._waiters.pop(pk, [key])
+            for k in keys:
+                self._waiting_keys.pop(k, None)
+                self.pending.discard(k)
+            # 失败后暂缓重试，避免重绘时每帧都重新发请求
+            self._failed_until[pk] = time.time() + self.FAIL_BACKOFF_SECONDS
+        for k in keys:
+            self.failed.emit(k)
 
     def shutdown(self):
         with self._cv:
@@ -796,7 +890,7 @@ class MainWindow(FluentWindow):
         self.clip_timer.timeout.connect(self.check_clipboard)
         self.clip_timer.start(1500)
 
-        QTimer.singleShot(400, self.boot)
+        QTimer.singleShot(0, self.boot)
 
     def _center_if_offscreen(self):
         try:
@@ -813,9 +907,7 @@ class MainWindow(FluentWindow):
 
     def on_theme_changed(self, *a):
         try:
-            for card in self.fav_page.card_map.values():
-                card.apply_style()
-            self.fav_page.apply_side_theme()
+            self.fav_page.apply_theme()
         except Exception:
             pass
         try:
@@ -863,8 +955,15 @@ class MainWindow(FluentWindow):
     def _on_cover_signal(self, key, data):
         self._on_cover(key, data)
 
-    def _on_cover(self, key, data):
-        pix = png_to_pixmap(data)
+    def _on_cover(self, key, image):
+        if image is None:
+            return
+        try:
+            if image.isNull():
+                return
+        except Exception:
+            return
+        pix = QPixmap.fromImage(image)
         if pix.isNull():
             return
         if key.startswith('TH'):
@@ -880,6 +979,13 @@ class MainWindow(FluentWindow):
             except Exception:
                 pass
             return
+        if key.startswith('F'):
+            # 收藏页卡片模型（虚拟列表）：只刷新对应的行
+            try:
+                self.fav_page.model.on_cover_loaded(key)
+            except Exception:
+                pass
+            return
         for w in self._cover_widgets.get(key, []):
             try:
                 w.setPixmap(pix)
@@ -888,14 +994,16 @@ class MainWindow(FluentWindow):
 
     def bind_cover(self, key, label):
         self._cover_widgets.setdefault(key, []).append(label)
-        if key in self.loader.cache:
-            label.setPixmap(png_to_pixmap(self.loader.cache[key]))
 
     # ---------- 启动 ----------
 
     def boot(self):
         if self.client.load_cookies(COOKIES_PATH):
             threading.Thread(target=self._check_login, daemon=True).start()
+            # 后台预热封面 CDN 的 keep-alive 连接：TLS 握手在后台串行完成，
+            # 进收藏页时直接复用，不再在 UI 线程抢 GIL。
+            threading.Thread(target=self.client.prewarm_cover_connections,
+                             daemon=True).start()
         geo = self.settings.get('window_geo') or ''
         if self.settings.get('remember_window') and len(geo) > 60:
             try:
@@ -2217,130 +2325,325 @@ class DownloadPage(QWidget):
             self.app.toast('打开目录失败：%s' % e, ok=False)
 
 
-class CardLabel(QLabel):
-    """卡片用的轻量文字标签（替代 qfluentwidgets 的 BodyLabel / CaptionLabel）。
+# ==========================================================================
+# 收藏页卡片：QListView + QAbstractListModel + 自绘 delegate（虚拟化）
+# ==========================================================================
+# 参考 Bili23-Downloader 的收藏夹列表（EntryListView + PosterListItemDelegate）：
+# 数据留在模型里，屏幕只绘制可见的几张卡片；翻页/切收藏夹用 model reset 换数据，
+# 不再为每张卡建 5 个 QWidget、不再每次切换都销毁重建控件。
 
-    qfluentwidgets 的 FluentLabelBase 每次构造都要从磁盘读取并解析多份 QSS：
-    实测 20 张卡片 40 个标签触发 200 次 QFile 读取，占掉 render 的 0.9s / 1.0s。
-    这里用普通 QLabel 实现同样的 lightColor / darkColor / setTextColor 接口，
-    颜色只在 setTextColor 时设置一次，不再碰磁盘。
-    """
-
-    def __init__(self, text='', parent=None, font_size=14, bold=False):
-        super().__init__(text, parent)
-        self._light_color = QColor('#1b1f27')
-        self._dark_color = QColor('#e6e9ee')
-        font = QFont('Microsoft YaHei UI')
-        font.setPixelSize(int(font_size))
-        if bold:
-            font.setWeight(QFont.DemiBold)
-        self.setFont(font)
-
-    @property
-    def lightColor(self):
-        return self._light_color
-
-    @property
-    def darkColor(self):
-        return self._dark_color
-
-    def setTextColor(self, light=QColor(0, 0, 0), dark=QColor(255, 255, 255)):
-        self._light_color = QColor(light)
-        self._dark_color = QColor(dark)
-        self.apply_theme_color()
-
-    def apply_theme_color(self):
-        color = self._dark_color if isDarkTheme() else self._light_color
-        self.setStyleSheet('color:%s;background:transparent;' % color.name())
+FAV_CARD_W = 232
+FAV_CARD_H = 206
+FAV_ITEM_W = 244
+FAV_ITEM_H = 214
+FAV_COVER_W = 216
+FAV_COVER_H = 121
 
 
-class VideoCard(QFrame):
-    """收藏/空间列表里的视频卡片：封面 + 标题 + UP + 时长，点击选中"""
+def fav_card_colors(dark, checked=False):
+    """卡片配色（深/浅两套；测试断言对比度用同一来源）。"""
+    if dark:
+        return {
+            'card': '#16273c' if checked else '#1b1f27',
+            'border': '#58a6ff' if checked else '#00000000',
+            'cover': '#11151d',
+            'title': '#e6e9ee',
+            'up': '#a8b3c2',
+        }
+    return {
+        'card': '#e8f1fb' if checked else '#f5f6f8',
+        'border': '#58a6ff' if checked else '#00000000',
+        'cover': '#dfe3e8',
+        'title': '#1b1f27',
+        'up': '#5c6672',
+    }
 
-    toggled = Signal(int, bool)
-    doubleClicked = Signal(int)
 
-    def __init__(self, item, index, parent=None):
+class FavListModel(QAbstractListModel):
+    """收藏/稍后再看/历史 列表模型。封面与勾选状态都按行存。"""
+
+    ItemRole = Qt.UserRole + 1
+    CheckedRole = Qt.UserRole + 2
+
+    def __init__(self, loader, parent=None):
         super().__init__(parent)
-        self.item = item
-        self.index = index
-        self.checked = False
-        self.setFixedSize(232, 206)
-        self.setCursor(Qt.PointingHandCursor)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 8, 8, 6)
-        lay.setSpacing(4)
+        self._loader = loader
+        self._items = []
+        self._checked = set()
+        self._generation = 0
+        self._pending = []          # [(key, url, size)] 等下一拍统一提交
+        self._requested = set()     # 本代已提交过的 (url, w, h)
+        self._flush_scheduled = False
 
-        self.cover = QLabel(self)
-        self.cover.setFixedSize(216, 121)
-        self.cover.setScaledContents(True)
-        lay.addWidget(self.cover, 0, Qt.AlignHCenter)
+    def rowCount(self, parent=QModelIndex()):
+        if parent.isValid():
+            return 0
+        return len(self._items)
 
-        self.dur_label = QLabel(fmt_duration(item.get('duration')), self.cover)
-        self.dur_label.setStyleSheet(
-            'background:rgba(0,0,0,0.7);color:#fff;border-radius:4px;'
-            'padding:0 5px;font-size:11px;')
-        self.dur_label.adjustSize()
-        self.dur_label.move(216 - self.dur_label.width() - 6, 121 - 22)
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        if role == Qt.DisplayRole:
+            return item.get('title') or ''
+        if role == self.ItemRole:
+            return item
+        if role == self.CheckedRole:
+            return index.row() in self._checked
+        return None
 
-        self.check_label = QLabel('', self.cover)
-        self.check_label.setFixedSize(22, 22)
-        self.check_label.setAlignment(Qt.AlignCenter)
-        self.check_label.move(6, 6)
+    def items(self):
+        return self._items
 
+    def checked_set(self):
+        return set(self._checked)
+
+    def set_items(self, items):
+        self.beginResetModel()
+        self._items = list(items or [])
+        self._checked = set()
+        self._generation += 1
+        self._pending = []
+        self._requested = set()
+        self.endResetModel()
+
+    def clear(self):
+        self.set_items([])
+
+    def toggle(self, row):
+        if not (0 <= row < len(self._items)):
+            return False
+        on = row not in self._checked
+        self.set_checked(row, on)
+        return on
+
+    def set_checked(self, row, on):
+        if not (0 <= row < len(self._items)):
+            return
+        if on:
+            self._checked.add(row)
+        else:
+            self._checked.discard(row)
+        idx = self.index(row)
+        if idx.isValid():
+            self.dataChanged.emit(idx, idx, [self.CheckedRole])
+
+    def set_checked_set(self, rows):
+        self._checked = set(r for r in rows if 0 <= r < len(self._items))
+        if self._items:
+            self.dataChanged.emit(self.index(0), self.index(len(self._items) - 1),
+                                  [self.CheckedRole])
+
+    # ---------- 封面 ----------
+
+    def cover_pixmap(self, row, pixel_size):
+        """绘制时调用：命中内存返回 QPixmap；否则登记请求（下一拍批量提交）。"""
+        if not (0 <= row < len(self._items)):
+            return None
+        url = self._items[row].get('cover') or ''
+        if not url:
+            return None
+        w, h = int(pixel_size[0]), int(pixel_size[1])
+        pix = self._loader.lookup(url, w, h)
+        if pix is not None:
+            return pix
+        if (url, w, h) not in self._requested:
+            self._requested.add((url, w, h))
+            self._pending.append(('F%d:%d' % (self._generation, row), url, (w, h)))
+            self._schedule_flush()
+        return None
+
+    def _schedule_flush(self):
+        if self._flush_scheduled:
+            return
+        self._flush_scheduled = True
+        QTimer.singleShot(0, self._flush_covers)
+
+    def _flush_covers(self):
+        self._flush_scheduled = False
+        reqs, self._pending = self._pending, []
+        if reqs:
+            self._loader.request_many(reqs)
+
+    def on_cover_loaded(self, key):
+        """loader.loaded 回到 UI 线程后调用：刷新对应行。"""
+        if not key.startswith('F'):
+            return
+        try:
+            gen_s, row_s = key[1:].split(':', 1)
+            gen, row = int(gen_s), int(row_s)
+        except ValueError:
+            return
+        if gen != self._generation or not (0 <= row < len(self._items)):
+            return
+        idx = self.index(row)
+        if idx.isValid():
+            self.dataChanged.emit(idx, idx, [Qt.DecorationRole])
+
+
+class FavItemDelegate(QStyledItemDelegate):
+    """收藏页卡片自绘（对应旧 VideoCard 的视觉：封面+时长角标+勾选圆标+标题+UP）。"""
+
+    MARGIN = 6
+
+    def __init__(self, model, parent=None):
+        super().__init__(parent)
+        self._model = model
+        self._fonts = {}
+
+    def _font(self, px, bold=False):
+        key = (px, bold)
+        pair = self._fonts.get(key)
+        if pair is None:
+            f = QFont('Microsoft YaHei UI')
+            f.setPixelSize(int(px))
+            if bold:
+                f.setWeight(QFont.DemiBold)
+            pair = (f, QFontMetrics(f))
+            self._fonts[key] = pair
+        return pair
+
+    def sizeHint(self, option, index):
+        return QSize(FAV_ITEM_W, FAV_ITEM_H)
+
+    def paint(self, painter, option, index):
+        item = index.data(FavListModel.ItemRole)
+        if not item:
+            return
+        checked = bool(index.data(FavListModel.CheckedRole))
+        dark = isDarkTheme()
+        col = fav_card_colors(dark, checked)
+        painter.save()
+        painter.setRenderHints(QPainter.Antialiasing |
+                               QPainter.SmoothPixmapTransform)
+
+        card = QRectF(option.rect).adjusted(self.MARGIN, self.MARGIN,
+                                            -self.MARGIN, -self.MARGIN)
+        # 卡片底 + 选中描边
+        path = QPainterPath()
+        path.addRoundedRect(card, 10, 10)
+        painter.fillPath(path, QColor(col['card']))
+        if checked:
+            painter.setPen(QPen(QColor(col['border']), 2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(path)
+
+        # 封面（圆角裁剪；没加载好时画占位底色）
+        cov = QRectF(card.left() + 8, card.top() + 8, FAV_COVER_W, FAV_COVER_H)
+        device = painter.device()
+        dpr = device.devicePixelRatioF() if device is not None else 1.0
+        if not dpr or dpr <= 0:
+            dpr = 1.0
+        pw = max(1, int(round(FAV_COVER_W * dpr)))
+        ph = max(1, int(round(FAV_COVER_H * dpr)))
+        pix = self._model.cover_pixmap(index.row(), (pw, ph))
+        cover_path = QPainterPath()
+        cover_path.addRoundedRect(cov, 6, 6)
+        painter.save()
+        painter.setClipPath(cover_path)
+        if pix is not None and not pix.isNull():
+            pix.setDevicePixelRatio(pw / float(FAV_COVER_W))
+            painter.drawPixmap(cov.toRect(), pix)
+        else:
+            painter.fillRect(cov, QColor(col['cover']))
+        painter.restore()
+
+        # 时长角标
+        dur = fmt_duration(item.get('duration'))
+        if dur and dur != '—':
+            font, fm = self._font(11)
+            painter.setFont(font)
+            tw = fm.horizontalAdvance(dur) + 10
+            badge = QRectF(cov.right() - tw - 6, cov.bottom() - 24, tw, 18)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 180))
+            painter.drawRoundedRect(badge, 4, 4)
+            painter.setPen(QColor('#ffffff'))
+            painter.drawText(badge, Qt.AlignCenter, dur)
+
+        # 勾选圆标
+        if checked:
+            cr = QRectF(cov.left() + 6, cov.top() + 6, 22, 22)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor('#58a6ff'))
+            painter.drawEllipse(cr)
+            font, fm = self._font(14, bold=True)
+            painter.setFont(font)
+            painter.setPen(QColor('#0d1117'))
+            painter.drawText(cr, Qt.AlignCenter, '✓')
+
+        # 标题（两行）
         title = item.get('title') or ''
         if len(title) > 34:
             title = title[:34] + '…'
-        self.title_label = CardLabel(title, self, font_size=17)
-        self.title_label.setWordWrap(True)
-        self.title_label.setFixedHeight(38)
-        lay.addWidget(self.title_label)
+        font, fm = self._font(16)
+        painter.setFont(font)
+        painter.setPen(QColor(col['title']))
+        t_rect = QRectF(card.left() + 8, cov.bottom() + 4, FAV_COVER_W, 38)
+        painter.drawText(t_rect,
+                         Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, title)
 
+        # UP 主
         up = item.get('up') or ''
         if len(up) > 14:
             up = up[:14] + '…'
-        self.up_label = CardLabel(up, self, font_size=14)
-        lay.addWidget(self.up_label)
+        font, fm = self._font(14)
+        painter.setFont(font)
+        painter.setPen(QColor(col['up']))
+        u_rect = QRectF(card.left() + 8, cov.bottom() + 42, FAV_COVER_W, 20)
+        painter.drawText(u_rect, Qt.AlignLeft | Qt.AlignVCenter,
+                         fm.elidedText(up, Qt.ElideRight, int(u_rect.width())))
+        painter.restore()
 
-        self.apply_style()
 
-    def apply_style(self):
-        dark = isDarkTheme()
-        if dark:
-            bg = '#16273c' if self.checked else '#1b1f27'
-            cover_bg = '#11151d'
-        else:
-            bg = '#e8f1fb' if self.checked else '#f5f6f8'
-            cover_bg = '#dfe3e8'
-        border = '2px solid #58a6ff' if self.checked else '2px solid transparent'
-        self.setStyleSheet(
-            'VideoCard{background:%s;border:%s;border-radius:10px;}' % (bg, border))
-        self.cover.setStyleSheet('background:%s;border-radius:6px;' % cover_bg)
-        self.title_label.setTextColor(QColor('#1b1f27'), QColor('#e6e9ee'))
-        self.up_label.setTextColor(QColor('#5c6672'), QColor('#a8b3c2'))
-        if self.checked:
-            self.check_label.setText('✓')
-            self.check_label.setStyleSheet(
-                'background:#58a6ff;color:#0d1117;font-size:14px;'
-                'font-weight:bold;border-radius:11px;')
-        else:
-            self.check_label.setText('')
-            self.check_label.setStyleSheet(
-                'background:transparent;color:#fff;font-size:15px;'
-                'border-radius:11px;')
+class FavListView(QListView):
+    """收藏卡片流式网格：只绘制可见卡片，滚轮像素步长调小（参考 Bili23）。"""
 
-    def set_checked(self, on):
-        self.checked = bool(on)
-        self.apply_style()
+    rowClicked = Signal(int)
+    rowDoubleClicked = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setViewMode(QListView.ListMode)
+        self.setFlow(QListView.LeftToRight)
+        self.setWrapping(True)
+        self.setResizeMode(QListView.Adjust)
+        self.setUniformItemSizes(True)
+        self.setSelectionMode(QListView.NoSelection)
+        self.setEditTriggers(QListView.NoEditTriggers)
+        self.setVerticalScrollMode(QListView.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSpacing(0)
+        self.setMouseTracking(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setStyleSheet('QListView{background:transparent;border:none;}')
+
+    def updateGeometries(self):
+        super().updateGeometries()
+        # 按像素滚动 + UniformItemSizes 会把单步步长算成一整张卡片（214px），
+        # 滚一格跳一大截；压到 35px 与 Bili23 一致，滚动顺滑。
+        self.verticalScrollBar().setSingleStep(35)
+
+    def _row_at(self, pos):
+        idx = self.indexAt(pos)
+        return idx.row() if idx.isValid() else -1
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
-            self.set_checked(not self.checked)
-            self.toggled.emit(self.index, self.checked)
+            row = self._row_at(e.position().toPoint())
+            if row >= 0:
+                self.rowClicked.emit(row)
+                e.accept()
+                return
         super().mousePressEvent(e)
 
     def mouseDoubleClickEvent(self, e):
-        self.doubleClicked.emit(self.index)
+        if e.button() == Qt.LeftButton:
+            row = self._row_at(e.position().toPoint())
+            if row >= 0:
+                self.rowDoubleClicked.emit(row)
+                e.accept()
+                return
         super().mouseDoubleClickEvent(e)
 
 
@@ -2359,7 +2662,6 @@ class FavPage(QWidget):
         self.page = 1
         self.hist_cursor = {}
         self.toview_count = 0
-        self.card_map = {}
         self._fav_request_seq = 0
         self._collected_request_seq = 0
         self._page_cache = {}          # (media_id, cat, pn, kw, order) -> (ts, res)
@@ -2403,15 +2705,17 @@ class FavPage(QWidget):
 
         right = QVBoxLayout()
         right.setSpacing(8)
-        self.scroll = SmoothScrollArea(self)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet('QScrollArea{background:transparent;border:none;}')
-        self.grid_host = QWidget()
-        self.grid_host.setStyleSheet('background:transparent;')
-        self.flow = FlowLayout(self.grid_host, needAni=False, isTight=True)
-        self.flow.setContentsMargins(4, 4, 4, 4)
-        self.scroll.setWidget(self.grid_host)
-        right.addWidget(self.scroll, 1)
+        # 卡片网格改成 QListView 虚拟化列表（参考 Bili23）：只绘制可见卡片，
+        # 切收藏夹/翻页用 model reset，不再逐张建/删 QWidget。
+        self.model = FavListModel(self.app.loader, self)
+        self.list_view = FavListView(self)
+        self.list_view.setModel(self.model)
+        self.delegate = FavItemDelegate(self.model, self.list_view)
+        self.list_view.setItemDelegate(self.delegate)
+        self.list_view.rowClicked.connect(self._on_card_click)
+        self.list_view.rowDoubleClicked.connect(self._on_card_double)
+        self.scroll = self.list_view      # 兼容旧属性名（滚动词条/外部引用）
+        right.addWidget(self.list_view, 1)
 
         bottom = QHBoxLayout()
         self.btn_prev = PushButton('上一页', self)
@@ -2745,66 +3049,53 @@ class FavPage(QWidget):
     # ---------- 卡片网格 ----------
 
     def _clear_grid(self):
-        """把卡片网格里的旧卡片全部摘掉（切收藏夹 / 翻页 / 重新渲染前都走这里）。
+        """清空卡片网格：模型 reset（虚拟列表里旧卡片自然全部消失）。
 
-        兼容两种 ``takeAt()`` 语义：qfluentwidgets 的 ``FlowLayout.takeAt()``
-        直接返回被取出的 widget，而 Qt 标准 ``QLayout.takeAt()`` 返回 QLayoutItem。
-        旧实现写死 ``it.widget()``，对 qfluentwidgets 抛 AttributeError 又被
-        ``except: pass`` 吞掉 → 每次只摘掉 1 张卡，切换收藏夹后旧卡和新卡混在一起。
-        这里不再吞异常：清不干净就写进诊断日志。
+        v1.3.1 之前是 FlowLayout 里逐张 takeAt 摘 widget；现在没有逐张卡片控件，
+        一次 reset 就清干净，且不会再出现旧收藏夹卡片残留。
         """
-        self.card_map = {}
-        for _ in range(self.flow.count()):
-            it = self.flow.takeAt(0)
-            if it is None:
-                continue
-            w = it if isinstance(it, QWidget) else it.widget()
-            if w is None:
-                continue
-            w.setParent(None)
-            w.deleteLater()
-        leftover = self.flow.count()
-        if leftover:
-            diag_exc('_clear_grid:网格未清空，剩余 %d 项' % leftover)
+        self.model.clear()
+
+    def apply_theme(self):
+        """主题切换：侧栏文字 + 卡片重绘（委托按当前主题取色）。"""
+        self.apply_side_theme()
+        try:
+            self.list_view.viewport().update()
+        except Exception:
+            pass
 
     def render(self, page_text):
-        self._clear_grid()
-        requests = []
-        self.grid_host.setUpdatesEnabled(False)
-        try:
-            for i, it in enumerate(self.items):
-                card = VideoCard(it, i, self.grid_host)
-                card.toggled.connect(self._on_card_toggle)
-                card.doubleClicked.connect(self._on_card_double)
-                self.flow.addWidget(card)
-                self.card_map[i] = card
-                if i in self.checked:
-                    card.set_checked(True)
-                key = 'F%s_%d' % (it.get('bvid') or '', i)
-                self.app.bind_cover(key, card.cover)
-                if it.get('cover'):
-                    # 先建完所有卡片再发封面请求，避免后台线程在搭建 UI 时抢 GIL
-                    requests.append((key, it['cover']))
-        finally:
-            self.grid_host.setUpdatesEnabled(True)
-        if requests:
-            # 卡片先上屏（下一次事件循环再发封面请求），网络线程不和建卡抢 GIL
-            QTimer.singleShot(0, lambda rs=requests: self._request_covers(rs))
+        self.items = list(self.items or [])
+        self.model.set_items(self.items)
+        self.checked = {i for i in self.checked
+                        if 0 <= i < len(self.items)}
+        if self.checked:
+            self.model.set_checked_set(self.checked)
         self.page_label.setText(page_text)
         self._update_count()
-
-    def _request_covers(self, requests):
-        for key, cover in requests:
-            self.app.loader.request(key, cover, size=(216, 121), priority=0)
 
     def _update_count(self):
         self.count_label.setText('已选 %d 个' % len(self.checked))
 
+    def _on_card_click(self, idx):
+        if not (0 <= idx < len(self.items)):
+            return
+        on = self.model.toggle(idx)
+        if on:
+            self.checked.add(idx)
+        else:
+            self.checked.discard(idx)
+        self._update_count()
+
     def _on_card_toggle(self, idx, checked):
+        """兼容旧调用：按给定勾选态设置某张卡。"""
+        if not (0 <= idx < len(self.items)):
+            return
         if checked:
             self.checked.add(idx)
         else:
             self.checked.discard(idx)
+        self.model.set_checked(idx, bool(checked))
         self._update_count()
 
     def _on_card_double(self, idx):
@@ -2815,8 +3106,8 @@ class FavPage(QWidget):
         self.enqueue(True)
 
     def _apply_checked(self):
-        for i, card in self.card_map.items():
-            card.set_checked(i in self.checked)
+        self.model.set_checked_set(self.checked)
+        self.checked = self.model.checked_set()
         self._update_count()
 
     def check_all(self):
@@ -3279,10 +3570,10 @@ class AboutPage(QWidget):
         cl = QVBoxLayout(card)
         cl.setContentsMargins(24, 20, 24, 20)
         cl.setSpacing(8)
-        cl.addWidget(SubtitleLabel('冰魄魄 GUI（bingpopo-gui）  v%s' % APP_VERSION, card))
+        cl.addWidget(SubtitleLabel('冰魄魄方舟（ShadowFrost）  v%s' % APP_VERSION, card))
         cl.addWidget(CaptionLabel(
             'B 站视频下载助手 · Fluent 版 · PySide6 + qfluentwidgets', card))
-        creator = PushButton('打开创作者主页：冰魄暗魂', card)
+        creator = PushButton('打开创作者主页：冰魄暗魂 / ShadowFrost', card)
         creator.setToolTip('打开 B 站创作者主页')
         creator.clicked.connect(lambda: QDesktopServices.openUrl(
             QUrl(APP_AUTHOR_URL)))
@@ -3417,6 +3708,13 @@ def main():
         return
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    # 封面等工作线程做网络 I/O 时，默认 5ms 的 GIL 切换间隔会让 UI 线程每次抢
+    # GIL 最多等几十毫秒（实测 20 张封面入队被拖到 0.44s）。压到 1ms，界面
+    # 抢回控制权的延迟降到个位数毫秒。
+    try:
+        sys.setswitchinterval(0.001)
+    except Exception:
+        pass
     # 4K 屏：整体等比放大（字体、控件、间距一起放大）
     try:
         _scale = str(load_settings().get('ui_scale') or '1.0')

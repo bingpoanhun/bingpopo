@@ -1,14 +1,14 @@
-<img src="assets/icon.png" width="96" alt="冰魄魄 图标">
+<img src="assets/icon.png" width="96" alt="冰魄魄方舟 图标">
 
-# 冰魄魄（bingpopo）
+# 冰魄魄方舟（ShadowFrost / bingpopo）
 
-> B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）+ **冰魄魄 GUI** 桌面下载器（PySide6 + Fluent Design）。
+> B 站 UP 主 / 收藏夹 **追更归档器**（命令行，无人值守）+ **冰魄魄方舟（ShadowFrost）** 桌面下载器（PySide6 + Fluent Design）。
 >
-> 作者 [冰魄暗魂](https://space.bilibili.com/2662258) · [GitHub @bingpoanhun](https://github.com/bingpoanhun) · [仓库源码](https://github.com/bingpoanhun/bingpopo)
+> 作者 [冰魄暗魂 / ShadowFrost](https://space.bilibili.com/2662258) · [GitHub @bingpoanhun](https://github.com/bingpoanhun) · [仓库源码](https://github.com/bingpoanhun/bingpopo)
 
 你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。下载按「一期一个文件夹」的归档布局落盘，每期带 `info.json` 元数据快照，每个追更项根目录自动维护一份 `索引.md`。只想听声音的追更目标可以开**音频模式**（`bingpopo add <链接> --audio-only`）：只下音频（`.m4a`）+ 封面，不下载视频。
 
-> 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bingpopo 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。同一仓库里还有一位桌面搭档 **冰魄魄 GUI（`bingpopo-gui`）**：贴链接解析 / 选画质下载 / 浏览收藏夹，适合手动下单个视频；追更归档交给 CLI（或 GUI 里的「追更」页，见下文）。
+> 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bingpopo 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。同一仓库里还有一位桌面搭档 **冰魄魄方舟（ShadowFrost，包名 `bingpopo-gui`）**：贴链接解析 / 选画质下载 / 浏览收藏夹，适合手动下单个视频；追更归档交给 CLI（或 GUI 里的「追更」页，见下文）。
 
 ---
 
@@ -16,7 +16,7 @@
 
 | 项目 | 地址 |
 |---|---|
-| 作者 | 冰魄暗魂（冰魄） |
+| 作者 | 冰魄暗魂 / ShadowFrost |
 | B 站主页 | https://space.bilibili.com/2662258 |
 | GitHub 主页 | https://github.com/bingpoanhun |
 | 源码仓库 | https://github.com/bingpoanhun/bingpopo |
@@ -30,7 +30,7 @@
 |---|---|---|
 | 使用方式 | 手动贴链接、解析、下载 | 添加 UP 主 / 收藏夹，定时轮询、自动入队 |
 | 核心场景 | 我想下载某个视频 | 追更 + 归档（收藏夹被删也留有账本与文件） |
-| 界面 | 桌面 GUI | 命令行（适合常驻后台、计划任务、小主机）；同仓库的 冰魄魄 GUI 提供桌面端，并可打开「追更」页操作同一份账本 |
+| 界面 | 桌面 GUI | 命令行（适合常驻后台、计划任务、小主机）；同仓库的 冰魄魄方舟（ShadowFrost）提供桌面端，并可打开「追更」页操作同一份账本 |
 | 去重与增量 | 以任务为中心 | SQLite 账本，按 `(watch, bvid, cid, page)` 唯一约束去重；UP 主遇已知即停，收藏夹全量比对 |
 | 归档产物 | 视频文件 | 按年月归档的期目录 + `info.json` 元数据快照 + watch 级 `索引.md` |
 | 失败恢复 | 手动重试 | 失败自动下一轮重试（上限 3 次）；分块断点续传；进程中断自恢复 |
@@ -73,13 +73,13 @@ bingpopo --version
 
 Windows 上如果没有 ffmpeg：下载 ffmpeg 解压后把 `ffmpeg.exe` 所在目录加入 PATH，或 `set BINGPOPO_FFMPEG=D:\tools\ffmpeg\bin\ffmpeg.exe`。
 
-### 冰魄魄 GUI（桌面下载器）
+### 冰魄魄方舟（ShadowFrost）桌面下载器
 
 同仓库的 `bingpopo_gui` 是一个基于 **PySide6 + qfluentwidgets** 的 Fluent Design 桌面应用，面向「手动下视频」的场景：
 
 - **解析**：BV/av 号、视频链接、b23.tv 短链、分P、番剧 ep/ss
 - **下载**：选画质（8K / 杜比视界 / HDR / 4K / 1080P60 …）、编码（AVC/HEVC/AV1）、音质、MP4/MKV；多线程分块 + 断点续传 + 暂停继续 + 多任务并行 + 全局限速
-- **收藏**：收藏夹 / 订阅合集 / 稍后再看 / 历史记录，封面卡片网格；分页结果短时缓存 + 下一页预取 + 封面磁盘缓存
+- **收藏**：收藏夹 / 订阅合集 / 稍后再看 / 历史记录，虚拟化卡片网格（QListView + 模型 + 自绘 delegate，参考 Bili23 的列表实现）；每页 40 条、分页结果短时缓存 + 下一页预取 + 封面内存 LRU/磁盘缓存 + keep-alive 连接池
 - **追更**（v1.3 起）：侧边栏「追更」分栏，复用 CLI 的 `store / scheduler / watchlist / core` 后端操作同一份账本：
   - 粘贴 UP 主空间链接或收藏夹链接添加追更项；可勾「音频模式（只下音频 .m4a + 封面）」「补下当前可见（backfill）」
   - 每项可勾选启用/停用、切换音频模式；选中后「删除选中」
@@ -114,12 +114,12 @@ bingpopo-gui                  # 或 python -m bingpopo_gui
 
 ```bash
 I:\python311\python.exe packaging\build_gui.py
-I:\python311\python.exe packaging\smoke_gui.py "I:\冰魄的软件\冰魄魄GUI\冰魄魄GUI.exe"
+I:\python311\python.exe packaging\smoke_gui.py "I:\冰魄的软件\冰魄魄方舟\冰魄魄方舟.exe"
 ```
 
-- `packaging/build_gui.py`：以 `packaging/entry_gui.py` 为入口打 `--onedir --windowed` 包（带 `app.ico`，含 `bingpopo`、`bingpopo_gui` 与 qfluentwidgets 资源，排除 QtWebEngine / numpy / scipy 等大件）；输出到 `dist\冰魄魄GUI\`，部署到 `I:\冰魄的软件\冰魄魄GUI\`，建快捷方式 `I:\冰魄的软件\冰魄魄 GUI.lnk`，并打 `dist\bingpopo-gui-<版本>-win64.zip`（含 ffmpeg，作 GitHub Release 附件）。
+- `packaging/build_gui.py`：以 `packaging/entry_gui.py` 为入口打 `--onedir --windowed` 包（带 `app.ico`，含 `bingpopo`、`bingpopo_gui` 与 qfluentwidgets 资源，排除 QtWebEngine / numpy / scipy 等大件）；输出到 `dist\冰魄魄方舟\`，部署到 `I:\冰魄的软件\冰魄魄方舟\`，建快捷方式 `I:\冰魄的软件\冰魄魄方舟.lnk`（旧 `冰魄魄GUI` 目录与 `冰魄魄 GUI.lnk` 改名保留/清掉，不留两个），并打 `dist\shadowfrost-v<版本>-win64.zip`（含 ffmpeg，作 GitHub Release 附件）。
 - `packaging/entry_gui.py`：双击入口；支持 `--version`（窗口模式可用 `BINGPOPO_VERSION_OUT` 指定输出文件），并把同目录 `ffmpeg\ffmpeg.exe` 设为 `BINGPOPO_FFMPEG`。
-- `packaging/smoke_gui.py <exe>`：在隔离的 `%LOCALAPPDATA%` / `%TEMP%` 下验证 `--version`、启动 GUI 核对标题 `冰魄魄 GUI v<版本>`、观察数秒后用 `WM_CLOSE` 正常退出。
+- `packaging/smoke_gui.py <exe>`：在隔离的 `%LOCALAPPDATA%` / `%TEMP%` 下验证 `--version`、启动 GUI 核对标题 `冰魄魄方舟 v<版本>`、观察数秒后用 `WM_CLOSE` 正常退出。
 
 ---
 
@@ -502,8 +502,8 @@ GUI 测试使用 `QT_QPA_PLATFORM=offscreen` 与临时数据目录（不会碰�
 
 
 ```bash
-pip install -e ".[dev]"
-pytest                      # 197 个测试，全部 mock，不联网
+pip install -e ".[gui,dev]"
+pytest                      # 全套测试（含 GUI 离屏回归），全部 mock，不联网
 ```
 
 - 源码：`bingpopo/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别与基线、`scheduler.py` 轮询/下载调度、`archive.py` 归档布局（`info.json` / `索引.md` / 分P乱名判定）、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
@@ -517,6 +517,6 @@ pytest                      # 197 个测试，全部 mock，不联网
 
 ## 致谢与许可
 
-部分设计灵感来自 [Bili23-Downloader](https://github.com/ScottSloan/Bili23-Downloader)（GPL-3.0）；本项目为独立实现，未复用其代码，故以 MIT 许可发布。
+部分设计灵感来自 [Bili23-Downloader](https://github.com/ScottSloan/Bili23-Downloader)（GPL-3.0，收藏页虚拟列表 / 封面缓存方案参考了它的公开源码结构）；本项目为独立实现，未复用其代码，故以 MIT 许可发布。
 
-[MIT License](LICENSE) © 2026 冰魄（冰魄暗魂）· https://space.bilibili.com/2662258
+[MIT License](LICENSE) © 2026 冰魄暗魂 / ShadowFrost · https://space.bilibili.com/2662258

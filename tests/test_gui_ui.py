@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""冰魄魄 GUI（bingpopo-gui）的离线 UI 回归与提速测试（offscreen，隔离数据目录）。"""
+"""冰魄魄方舟（ShadowFrost）的离线 UI 回归与提速测试（offscreen，隔离数据目录）。"""
 import os
 import shutil
 import sys
@@ -328,21 +328,17 @@ class FluentUiRegressionTests(unittest.TestCase):
     def test_video_card_text_colors_readable_in_dark_and_light(self):
         from PySide6.QtGui import QColor
 
-        card = app_module.VideoCard({
-            'title': '卡片标题可读性测试', 'up': '测试UP主', 'duration': 30,
-            'cover': '',
-        }, 0)
-        try:
-            title_dark = QColor(card.title_label.darkColor).lightness()
-            title_light = QColor(card.title_label.lightColor).lightness()
-            up_dark = QColor(card.up_label.darkColor).lightness()
-            up_light = QColor(card.up_label.lightColor).lightness()
-            self.assertGreaterEqual(title_dark, 200, '深色主题卡片标题必须够亮')
-            self.assertLessEqual(title_light, 80, '浅色主题卡片标题必须够暗')
-            self.assertGreaterEqual(up_dark, 140, '深色主题卡片UP名必须够亮')
-            self.assertLessEqual(up_light, 130, '浅色主题卡片UP名必须够暗')
-        finally:
-            card.deleteLater()
+        dark = app_module.fav_card_colors(True)
+        light = app_module.fav_card_colors(False)
+        self.assertGreaterEqual(QColor(dark['title']).lightness(), 200,
+                                '深色主题卡片标题必须够亮')
+        self.assertLessEqual(QColor(light['title']).lightness(), 80,
+                             '浅色主题卡片标题必须够暗')
+        self.assertGreaterEqual(QColor(dark['up']).lightness(), 140,
+                                '深色主题卡片UP名必须够亮')
+        self.assertLessEqual(QColor(light['up']).lightness(), 130,
+                             '浅色主题卡片UP名必须够暗')
+        self.assertNotEqual(dark['card'], light['card'])
 
     def test_task_row_text_colors_readable_in_dark_and_light(self):
         """任务行标题/副标题必须两种主题下都看得清（浅色主题色在前、深色主题色在后）。"""
@@ -513,21 +509,45 @@ class FluentUiRegressionTests(unittest.TestCase):
 
     # ---------- 收藏页提速 / 数据迁移 / 品牌 ----------
 
-    def test_video_card_uses_lightweight_labels_not_fluent_labels(self):
-        from PySide6.QtGui import QColor
-        from qfluentwidgets import BodyLabel, CaptionLabel
-        card = app_module.VideoCard({
-            'title': '轻量标签', 'up': 'UP', 'duration': 10, 'cover': '',
-        }, 0)
+    def test_fav_delegate_paints_card_without_widgets(self):
+        """卡片改用 QListView + delegate 自绘：不再为每张卡建 QWidget/Fluent 标签。"""
+        from PySide6.QtGui import QImage, QPainter
+        page = self.window.fav_page
+        saved = (list(page.items), set(page.checked))
         try:
-            self.assertIsInstance(card.title_label, app_module.CardLabel)
-            self.assertIsInstance(card.up_label, app_module.CardLabel)
-            self.assertNotIsInstance(card.title_label, BodyLabel)
-            self.assertNotIsInstance(card.up_label, CaptionLabel)
-            self.assertEqual(QColor(card.title_label.darkColor).lightness() >= 200, True)
-            self.assertEqual(QColor(card.title_label.lightColor).lightness() <= 80, True)
+            page.items = [{'bvid': 'BVpaint', 'title': '自绘卡片',
+                           'up': '测试UP', 'duration': 65, 'cover': ''}]
+            page.render('第 1 页 · 共 1 个')
+            model = page.model
+            self.assertIsInstance(page.list_view, app_module.FavListView)
+            self.assertIsInstance(model, app_module.FavListModel)
+            self.assertIsInstance(page.list_view.itemDelegate(),
+                                  app_module.FavItemDelegate)
+            img = QImage(244, 214, QImage.Format_ARGB32)
+            img.fill(0)
+            painter = QPainter(img)
+            opt = app_module.QStyleOptionViewItem()
+            from PySide6.QtCore import QRect
+            opt.rect = QRect(0, 0, 244, 214)
+            page.delegate.paint(painter, opt, model.index(0))
+            painter.end()
+            center = img.pixelColor(122, 100)
+            self.assertGreater(center.alpha(), 0, '占位封面/卡片必须有像素绘制')
+            self.assertFalse(page.list_view.findChildren(app_module.QLabel),
+                             '列表内不能为卡片创建子 QWidget')
+            self.assertFalse(page.list_view.findChildren(app_module.QFrame),
+                             '列表内不能为卡片创建子 QWidget')
+            # 勾选态也能画（圆标 + 描边）
+            model.set_checked(0, True)
+            img2 = QImage(244, 214, QImage.Format_ARGB32)
+            img2.fill(0)
+            p2 = QPainter(img2)
+            page.delegate.paint(p2, opt, model.index(0))
+            p2.end()
+            self.assertNotEqual(img.pixelColor(30, 30), img2.pixelColor(30, 30))
         finally:
-            card.deleteLater()
+            page.items, page.checked = saved
+            page.render('第 1 页 · 共 %d 个' % len(page.items))
 
     def test_render_twenty_cards_is_fast(self):
         page = self.window.fav_page
@@ -540,12 +560,103 @@ class FluentUiRegressionTests(unittest.TestCase):
             t0 = time.perf_counter()
             page.render('第 1 页 · 共 20 个')
             elapsed = time.perf_counter() - t0
-            self.assertEqual(len(page.card_map), 20)
+            self.assertEqual(page.model.rowCount(), 20)
             # 旧版 20 张卡片要 0.7~1.0s（40 个 qfluent 标签各读多份 QSS 文件）
-            self.assertLess(elapsed, 0.4, '渲染 20 张卡片过慢：%.3fs' % elapsed)
+            self.assertLess(elapsed, 0.2, '渲染 20 张卡片过慢：%.3fs' % elapsed)
         finally:
             page.items = saved_items
             page.checked = saved_checked
+
+    def test_render_178_items_is_virtualized_and_fast(self):
+        """稍后再看可能一次 178 条：模型 reset 不用建 178 个卡片控件。"""
+        page = self.window.fav_page
+        saved = (list(page.items), set(page.checked))
+        try:
+            page.items = [{'bvid': 'BVbig%d' % i, 'title': '条目 %d' % i,
+                           'up': 'UP', 'duration': 30, 'cover': ''}
+                          for i in range(178)]
+            t0 = time.perf_counter()
+            page.render('第 1 页 · 共 178 个')
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(page.model.rowCount(), 178)
+            self.assertLess(elapsed, 0.1, '178 条渲染过慢：%.3fs' % elapsed)
+            self.assertFalse(page.list_view.findChildren(app_module.QLabel))
+        finally:
+            page.items, page.checked = saved
+            page.render('第 1 页 · 共 %d 个' % len(page.items))
+
+    def test_fav_card_click_check_all_and_invert(self):
+        page = self.window.fav_page
+        saved = (list(page.items), set(page.checked))
+        try:
+            page.items = [{'bvid': 'BVc%d' % i, 'title': '卡 %d' % i,
+                           'up': 'UP', 'duration': 30, 'cover': ''}
+                          for i in range(5)]
+            page.render('第 1 页 · 共 5 个')
+            page._on_card_click(2)
+            self.assertEqual(page.checked, {2})
+            self.assertEqual(page.model.checked_set(), {2})
+            page._on_card_click(2)
+            self.assertEqual(page.checked, set())
+            page.check_all()
+            self.assertEqual(page.checked, set(range(5)))
+            self.assertEqual(page.model.checked_set(), set(range(5)))
+            page.invert()
+            self.assertEqual(page.checked, set())
+            self.assertEqual(page.model.checked_set(), set())
+            self.assertEqual(page.count_label.text(), '已选 0 个')
+        finally:
+            page.items, page.checked = saved
+            page.render('第 1 页 · 共 %d 个' % len(page.items))
+
+    def test_fav_list_wheel_scroll_step_is_smooth(self):
+        from PySide6.QtWidgets import QAbstractItemView
+        view = self.window.fav_page.list_view
+        self.assertEqual(view.verticalScrollMode(),
+                         QAbstractItemView.ScrollPerPixel)
+        self.assertTrue(view.isWrapping())
+        self.assertTrue(view.uniformItemSizes())
+        view.updateGeometries()
+        self.assertEqual(view.verticalScrollBar().singleStep(), 35)
+
+    def test_fav_model_batches_and_dedupes_cover_requests(self):
+        page = self.window.fav_page
+        calls = []
+        saved_lookup = page.model._loader.lookup
+        saved_req = page.model._loader.request_many
+        saved = (list(page.items), set(page.checked))
+        try:
+            page.model._loader.lookup = lambda url, w, h: None
+            page.model._loader.request_many = (
+                lambda reqs, priority=0: calls.append(list(reqs)))
+            url = 'https://i0.hdslb.com/bfs/archive/same.jpg'
+            page.items = [
+                {'bvid': 'BV1', 'title': 'a', 'up': 'UP', 'duration': 1,
+                 'cover': url},
+                {'bvid': 'BV2', 'title': 'b', 'up': 'UP', 'duration': 1,
+                 'cover': url},
+            ]
+            page.render('第 1 页 · 共 2 个')
+            self.assertIsNone(page.model.cover_pixmap(0, (216, 121)))
+            self.assertIsNone(page.model.cover_pixmap(0, (216, 121)))
+            self.assertIsNone(page.model.cover_pixmap(1, (216, 121)))
+            deadline = time.time() + 2
+            while not calls and time.time() < deadline:
+                self.qt_app.processEvents()
+                time.sleep(0.005)
+            self.assertEqual(len(calls), 1, '同一拍的多张封面应合并成一次 request_many')
+            self.assertEqual(len(calls[0]), 1, '同 URL 同尺寸只排一次下载')
+            key, got_url, size = calls[0][0]
+            self.assertEqual(got_url, url)
+            self.assertEqual(tuple(size), (216, 121))
+            self.assertTrue(key.startswith('F'))
+            # 封面到达后刷新对应行（不崩即可；真实像素由 loader 缓存提供）
+            page.model.on_cover_loaded(key)
+        finally:
+            page.model._loader.lookup = saved_lookup
+            page.model._loader.request_many = saved_req
+            page.items, page.checked = saved
+            page.render('第 1 页 · 共 %d 个' % len(page.items))
 
     def test_client_api_requests_are_not_globally_serialized(self):
         client = app_module.BiliClient()
@@ -566,13 +677,37 @@ class FluentUiRegressionTests(unittest.TestCase):
         elapsed = time.perf_counter() - t0
         self.assertLess(elapsed, 0.35, '接口请求应能并行（旧版全局锁会串行 ~0.4s）')
 
+    @staticmethod
+    def _png_bytes():
+        from PySide6.QtCore import QBuffer, QByteArray
+        from PySide6.QtGui import QImage, QColor
+        img = QImage(16, 9, QImage.Format_RGB32)
+        img.fill(QColor('#336699'))
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QBuffer.WriteOnly)
+        img.save(buf, 'PNG')
+        buf.close()
+        return bytes(ba)
+
+    def _wait_for(self, cond, timeout=5):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            self.qt_app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.01)
+        self.qt_app.processEvents()
+        return cond()
+
     def test_cover_loader_memory_and_disk_cache_dedup_url(self):
         calls = []
+        png = self._png_bytes()
 
         class FakeClient:
             def _get(self, url, binary=False, **kw):
                 calls.append(url)
-                return 200, b'\x89PNG\r\n\x1a\n' + b'0' * 16, {}
+                return 200, png, {}
 
         cache_dir = os.path.join(TEST_DATA, 'cover_cache_mem')
         shutil.rmtree(cache_dir, ignore_errors=True)
@@ -580,13 +715,11 @@ class FluentUiRegressionTests(unittest.TestCase):
         loader2 = None
         try:
             got = []
-            loader.loaded.connect(lambda k, b: got.append(k))
+            loader.loaded.connect(lambda k, img: got.append(k))
             url = 'https://i0.hdslb.com/bfs/archive/abc.jpg'
             loader.request('K1', url, size=(216, 121))
-            deadline = time.time() + 5
-            while 'K1' not in got and time.time() < deadline:
-                self.qt_app.processEvents()
-                time.sleep(0.01)
+            self.assertEqual(got, [], '磁盘/网络读取不能同步发生（UI 线程不做重活）')
+            self.assertTrue(self._wait_for(lambda: 'K1' in got))
             self.assertEqual(got, ['K1'])
             self.assertEqual(len(calls), 1)
             self.assertTrue(calls[0].endswith('abc.jpg@216w_121h_1c.png'))
@@ -594,26 +727,92 @@ class FluentUiRegressionTests(unittest.TestCase):
             loader.request('K2', url, size=(216, 121))
             self.assertEqual(got, ['K1', 'K2'])
             self.assertEqual(len(calls), 1)
-            # 新实例（模拟重启）：磁盘缓存命中，同步 emit，不再发请求
+            # 同 URL 又换一个 key 走 request_many：命中内存，也不发请求
+            loader.request_many([('K3', url, (216, 121))])
+            self.assertEqual(got[-1], 'K3')
+            self.assertEqual(len(calls), 1)
+            # 新实例（模拟重启）：磁盘缓存命中，工作线程读盘解码后 emit，不再发请求
             loader2 = app_module.CoverLoader(FakeClient(), cache_dir=cache_dir)
             got2 = []
-            loader2.loaded.connect(lambda k, b: got2.append(k))
-            loader2.request('K3', url, size=(216, 121))
-            self.assertEqual(got2, ['K3'])
+            loader2.loaded.connect(lambda k, img: got2.append(k))
+            loader2.request('K4', url, size=(216, 121))
+            self.assertTrue(self._wait_for(lambda: got2 == ['K4']))
             self.assertEqual(len(calls), 1)
         finally:
             loader.shutdown()
             if loader2 is not None:
                 loader2.shutdown()
 
+    def test_cover_loader_dedupes_same_url_waiting_keys(self):
+        calls = []
+        png = self._png_bytes()
+
+        class SlowClient:
+            def _get(self, url, binary=False, **kw):
+                time.sleep(0.1)
+                calls.append(url)
+                return 200, png, {}
+
+        cache_dir = os.path.join(TEST_DATA, 'cover_cache_dedup')
+        shutil.rmtree(cache_dir, ignore_errors=True)
+        loader = app_module.CoverLoader(SlowClient(), cache_dir=cache_dir)
+        try:
+            got = []
+            loader.loaded.connect(lambda k, img: got.append(k))
+            url = 'https://i0.hdslb.com/bfs/archive/dup.jpg'
+            loader.request_many([('A', url, (216, 121)),
+                                 ('B', url, (216, 121))])
+            self.assertTrue(self._wait_for(lambda: sorted(got) == ['A', 'B']))
+            self.assertEqual(len(calls), 1, '同一 URL 并发的两张卡只下载一次')
+            # 失败后 60 秒内不重试（避免重绘每帧重发）
+            self.assertTrue(self._wait_for(
+                lambda: not loader.pending))
+        finally:
+            loader.shutdown()
+
+    def test_cover_pool_reuses_connections_and_non_https_falls_back(self):
+        from bingpopo_gui import core as gui_core
+        pool = gui_core._KeepAlivePool(max_idle_per_host=2, idle_ttl=50)
+        made = []
+
+        class FakeConn:
+            def __init__(self):
+                self.sock = object()
+                self._from_pool = False
+                self.closed = False
+            def close(self):
+                self.closed = True
+
+        conn = FakeConn()
+        pool.release('i0.hdslb.com', conn)
+        self.assertFalse(conn._from_pool)
+        got = pool.acquire('i0.hdslb.com')
+        self.assertIs(got, conn)
+        self.assertTrue(got._from_pool)
+        # 超过空闲上限的多余连接会被关闭，不无限攒
+        c2, c3, c4 = FakeConn(), FakeConn(), FakeConn()
+        pool.release('i0.hdslb.com', c2)
+        pool.release('i0.hdslb.com', c3)
+        pool.release('i0.hdslb.com', c4)
+        self.assertFalse(c3.closed)
+        self.assertTrue(c4.closed, '超过空闲上限的连接必须关闭，不能无限攒')
+        pool.close_all()
+
+        calls = []
+        client = app_module.BiliClient()
+        client._get = lambda url, **kw: (calls.append(url) or (200, b'PNGDATA', {}))
+        self.assertEqual(client.get_pooled('http://example.com/a.png'), b'PNGDATA')
+        self.assertEqual(calls, ['http://example.com/a.png'])
+
     def test_cover_loader_worker_pool_is_bounded(self):
         self.assertLessEqual(app_module.CoverLoader.MAX_WORKERS, 12)
         self.assertGreaterEqual(app_module.CoverLoader.MAX_WORKERS, 4)
+        png = self._png_bytes()
 
         class SlowClient:
             def _get(self, url, binary=False, **kw):
                 time.sleep(0.02)
-                return 200, b'\x89PNG' + b'1' * 8, {}
+                return 200, png, {}
 
         cache_dir = os.path.join(TEST_DATA, 'cover_cache_pool')
         shutil.rmtree(cache_dir, ignore_errors=True)
@@ -714,12 +913,13 @@ class FluentUiRegressionTests(unittest.TestCase):
         self.assertEqual(app_module.migrate_legacy_data(new, legacy), [])
 
     def test_branding_and_data_dir(self):
-        self.assertEqual(app_module.APP_TITLE, '冰魄魄 GUI')
+        self.assertEqual(app_module.APP_TITLE, '冰魄魄方舟')
+        self.assertEqual(app_module.APP_EN_TITLE, 'ShadowFrost')
         self.assertNotIn('冰魄的B站视频下载助手', app_module.APP_TITLE)
         self.assertTrue(os.path.normpath(app_module.DATA_DIR).endswith('bingpopo-gui'))
         self.assertNotIn('I:\\冰魄下载', app_module.DEFAULT_SETTINGS['download_dir'])
         self.assertEqual(self.window.windowTitle(),
-                         '冰魄魄 GUI v%s' % app_module.APP_VERSION)
+                         '冰魄魄方舟 v%s' % app_module.APP_VERSION)
 
 
     # ---------- 收藏页：切换收藏夹必须清空旧卡片（v1.3.1 回归） ----------
@@ -741,11 +941,10 @@ class FluentUiRegressionTests(unittest.TestCase):
                  'up': 'UP', 'duration': 30, 'cover': ''} for i in range(count)]
 
     def test_switching_favorite_folder_replaces_ten_cards_with_fifteen(self):
-        """v1.3.1 回归：10 张旧卡 → 切到 15 条的新收藏夹后，网格里只剩 15 张新卡。
+        """切收藏夹：10 张旧卡 → 切到 15 条的新收藏夹后，列表里只剩 15 条新内容。
 
-        旧版 _clear_grid 写死 ``it.widget()``，而 qfluentwidgets 1.11.3 的
-        FlowLayout.takeAt() 直接返回 widget → AttributeError 被 except: pass 吞掉，
-        每轮只摘掉 1 张卡，切收藏夹后旧卡和新卡混在一起（实测 9 旧 + 15 新）。
+        改 QListView + 模型后由 beginResetModel/endResetModel 整体换数据，
+        不再逐张摘 widget，也不会出现旧收藏夹卡片残留。
         """
         page = self.window.fav_page
         saved = (list(page.items), set(page.checked), page.cat, page.media_id,
@@ -757,7 +956,8 @@ class FluentUiRegressionTests(unittest.TestCase):
             page.checked = set()
             page.items = self.fav_items('BVold', 10)
             page.render('第 1 页 · 共 10 个')
-            self.assertEqual(page.flow.count(), 10)
+            self.assertEqual(page.model.rowCount(), 10)
+            old_gen = page.model._generation
 
             # 模拟切到另一个收藏夹：select_side → load_page(1) → on_items(15 条)
             page.media_id = media_id
@@ -769,20 +969,24 @@ class FluentUiRegressionTests(unittest.TestCase):
             with mock.patch.object(app_module.threading, 'Thread') as thread:
                 thread.return_value.start.return_value = None
                 page.load_page(1)
-            self.assertEqual(page.flow.count(), 0, 'load_page 后网格必须为空')
+            self.assertEqual(page.model.rowCount(), 0, 'load_page 后网格必须为空')
             page.on_items({
                 '_media_id': media_id, '_category': 'fav',
                 '_request_seq': page._fav_request_seq,
                 'items': self.fav_items('BVnew', 15), 'total': 15,
                 'has_more': False,
             }, 1)
-            cards = self.grid_cards(page)
-            self.assertEqual(page.flow.count(), 15)
-            self.assertEqual([c.item['bvid'] for c in cards],
+            model = page.model
+            self.assertEqual(model.rowCount(), 15)
+            self.assertGreater(model._generation, old_gen)
+            self.assertEqual([model.index(i).data(model.ItemRole)['bvid']
+                              for i in range(15)],
                              ['BVnew%d' % i for i in range(15)])
-            self.assertEqual(len(page.grid_host.findChildren(app_module.VideoCard)), 15,
-                             '网格宿主控件里不能残留旧收藏夹的卡片')
-            self.assertEqual(sorted(page.card_map), list(range(15)))
+            self.assertFalse(page.list_view.findChildren(app_module.QLabel),
+                             '虚拟列表不能为卡片创建子控件')
+            # 旧代次的封面回包不能影响新列表
+            stale_key = 'F%d:0' % old_gen
+            model.on_cover_loaded(stale_key)
         finally:
             if key is not None:
                 page._page_cache.pop(key, None)
@@ -790,25 +994,27 @@ class FluentUiRegressionTests(unittest.TestCase):
              page.media_id, page._fav_request_seq) = saved
             page._clear_grid()
 
-    def test_clear_grid_accepts_qlayoutitem_from_standard_qlayout(self):
-        """标准 QLayout.takeAt() 返回 QLayoutItem（QWidgetItem）：同样要清干净。"""
-        from PySide6.QtWidgets import QLabel, QVBoxLayout
-
+    def test_clear_grid_resets_model_and_ignores_stale_cover(self):
+        """_clear_grid / render 走 model reset；旧代次的封面回包被忽略。"""
         page = self.window.fav_page
-        host = app_module.QWidget()
-        box = QVBoxLayout(host)
-        for i in range(3):
-            box.addWidget(QLabel('项 %d' % i, host))
-        saved_flow = page.flow
+        saved = (list(page.items), set(page.checked))
         try:
-            self.assertEqual(box.count(), 3)
-            page.flow = box
+            page.items = self.fav_items('BVz', 5)
+            page.render('第 1 页 · 共 5 个')
+            gen = page.model._generation
             page._clear_grid()
-            self.assertEqual(box.count(), 0)
-            self.assertEqual(host.findChildren(QLabel), [])
+            self.assertEqual(page.model.rowCount(), 0)
+            page._clear_grid()
+            self.assertEqual(page.model.rowCount(), 0)
+            # 新列表渲染后，旧代次 key 不触发 dataChanged 崩溃/串行
+            page.items = self.fav_items('BVn', 3)
+            page.render('第 1 页 · 共 3 个')
+            self.assertNotEqual(page.model._generation, gen)
+            page.model.on_cover_loaded('F%d:0' % gen)
+            page.model.on_cover_loaded('bad-key')
         finally:
-            page.flow = saved_flow
-            host.deleteLater()
+            page.items, page.checked = saved
+            page.render('第 1 页 · 共 %d 个' % len(page.items))
 
     # ---------- 追更页（复用 bingpopo 账本 / 调度器） ----------
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""冰魄魄 GUI 冻结版冒烟验收：``--version`` + 桌面会话首窗 + 退出。
+"""冰魄魄方舟（ShadowFrost）冻结版冒烟验收：``--version`` + 桌面会话首窗 + 退出。
 
 用法::
 
@@ -8,7 +8,7 @@
 * 隔离 ``LOCALAPPDATA`` / ``TEMP`` / ``TMP`` / ``BINGPOPO_*`` 到临时目录，不碰
   用户真实数据；
 * ``--version``：用 ``BINGPOPO_VERSION_OUT`` 读回入口脚本写出的版本号；
-* 启动 GUI：按 PID 枚举可见窗口，核对标题含 ``冰魄魄 GUI v<版本>``，持续观察
+* 启动 GUI：按 PID 枚举可见窗口，核对标题含 ``冰魄魄方舟 v<版本>``，持续观察
   数秒确认进程不崩，再用 ``WM_CLOSE`` 正常退出（超时才 taskkill 该 PID）。
 """
 from __future__ import annotations
@@ -129,7 +129,7 @@ def main():
     pid = proc.pid
     samples = []
     win = None
-    title_expected = f'冰魄魄 GUI v{ver}'
+    title_expected = f'冰魄魄方舟 v{ver}'
     t0 = time.time()
     while time.time() - t0 < 30:
         time.sleep(0.5)
