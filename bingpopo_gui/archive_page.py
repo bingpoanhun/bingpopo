@@ -45,6 +45,13 @@ POLL_INTERVAL_CHOICES = [
     ('30 分钟', 1800), ('1 小时', 3600), ('2 小时', 7200), ('6 小时', 21600),
 ]
 
+# 音频模式输出格式（写 config 的 download.audio_format）
+AUDIO_FORMAT_CHOICES = [
+    ('m4a（原流直存）', 'm4a'),
+    ('mp3（320k）', 'mp3'),
+    ('flac（无损）', 'flac'),
+]
+
 
 def translate_error(e):
     """GUI 内核异常 → bingpopo.core 异常（调度器按后者做 isinstance 判断）。"""
@@ -359,7 +366,9 @@ class ArchivePage(QWidget):
         self.url_edit.setPlaceholderText(
             '粘贴 UP 主空间链接（space.bilibili.com/123）或收藏夹链接（...favlist?fid=456）')
         row1.addWidget(self.url_edit, 1)
-        self.ck_audio = CheckBox('音频模式（只下音频 .m4a + 封面）', add_card)
+        self.ck_audio = CheckBox('音频模式（只下音频 + 封面）', add_card)
+        self.ck_audio.setToolTip('只下音频流 + 封面，不下视频、不抓弹幕/字幕；'
+                                 '输出格式用下方「音频格式」选择（m4a / mp3 / flac）')
         row1.addWidget(self.ck_audio)
         self.ck_backfill = CheckBox('补下当前可见（backfill）', add_card)
         self.ck_backfill.setToolTip('默认只把当前可见内容记为基线、之后的新内容才下载；勾上则下一轮把当前可见内容全部入队')
@@ -388,6 +397,16 @@ class ArchivePage(QWidget):
         self.cb_interval.setFixedWidth(130)
         self.cb_interval.currentTextChanged.connect(self.on_interval_changed)
         row2.addWidget(self.cb_interval)
+        row2.addWidget(CaptionLabel('音频格式', ctrl_card))
+        self.cb_audio_format = ComboBox(ctrl_card)
+        self.cb_audio_format.addItems([name for name, _ in AUDIO_FORMAT_CHOICES])
+        self.cb_audio_format.setFixedWidth(140)
+        self.cb_audio_format.setToolTip('音频模式的输出格式（写进 config.json 的 download.audio_format）：\n'
+                                        'm4a = 原流直接保存不重编码（默认）\n'
+                                        'mp3 = 转成 320k mp3\n'
+                                        'flac = 转成无损 flac（原流本身是 FLAC 时直接保存）')
+        self.cb_audio_format.currentTextChanged.connect(self.on_audio_format_changed)
+        row2.addWidget(self.cb_audio_format)
         self.btn_index = PushButton('重建索引', ctrl_card)
         self.btn_index.clicked.connect(self.rebuild_index)
         row2.addWidget(self.btn_index)
@@ -457,6 +476,7 @@ class ArchivePage(QWidget):
         self._loop_timer.timeout.connect(self._on_loop_timeout)
 
         self._sync_interval_combo()
+        self._sync_audio_format_combo()
         self._attach_log_bridge()
         self.sync_cookies()
         self.refresh_ui()
@@ -547,6 +567,36 @@ class ArchivePage(QWidget):
         if self._loop_enabled:
             self._loop_timer.start(sec * 1000)
         self._set_status('轮询间隔已设为 %s' % self.cb_interval.currentText())
+
+    def _sync_audio_format_combo(self):
+        fmt = str((self.service.cfg.get('download') or {}).get('audio_format') or 'm4a').lower()
+        best = next((name for name, key in AUDIO_FORMAT_CHOICES if key == fmt),
+                    AUDIO_FORMAT_CHOICES[0][0])
+        self._filling = True
+        try:
+            self.cb_audio_format.setCurrentText(best)
+        finally:
+            self._filling = False
+
+    def audio_format(self):
+        name = self.cb_audio_format.currentText()
+        for label, key in AUDIO_FORMAT_CHOICES:
+            if label == name:
+                return key
+        return 'm4a'
+
+    def on_audio_format_changed(self, _text):
+        if self._filling:
+            return
+        fmt = self.audio_format()
+        try:
+            self.service.cfg.setdefault('download', {})['audio_format'] = fmt
+            self.service.save_config()
+        except Exception as e:
+            self._set_status('保存音频格式失败：%s' % e)
+            return
+        self._set_status('音频模式输出格式已设为 %s（写进 config.json 的 download.audio_format）'
+                         % fmt)
 
     # ---------- 刷新 ----------
 

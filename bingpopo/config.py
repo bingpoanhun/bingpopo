@@ -38,6 +38,10 @@ DEFAULT_CONFIG = {
         # 音频模式默认值：true = add 未指定时新建追更项默认只下音频（.m4a）+ 封面；
         # add --audio-only / mode 命令按追更项覆盖
         "audio_only": False,
+        # 音频模式输出格式：m4a（默认，原流直接落盘不重编码）/ mp3（ffmpeg libmp3lame 320k）/
+        # flac（ffmpeg flac 无损编码）。原流本身是 FLAC（Hi-Res 无损）时 m4a / flac 都直接落 .flac。
+        # 扩展名按音轨 codecs 定：AAC → .m4a，FLAC → .flac，杜比 ec-3 → .m4a
+        "audio_format": "m4a",
         # 相对 <下载根>/<watch 名>/ 的目录模板（可含 / 分一级或多级目录），默认归档布局：
         #   <YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/
         # 可用变量：{title} {part} {p} {bvid} {up} {watch} {date} {year} {month} {day} {cid}
@@ -152,6 +156,8 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigError("download.container 只能是 mp4 / mkv")
     if not isinstance(dl.get("audio_only", False), bool):
         raise ConfigError("download.audio_only 需为 true / false")
+    if dl.get("audio_format") not in ("m4a", "mp3", "flac"):
+        raise ConfigError("download.audio_format 只能是 m4a / mp3 / flac")
     if not isinstance(dl.get("template"), str):
         raise ConfigError("download.template 需为字符串（可为空串表示直接放 watch 根目录）")
     if not isinstance(dl.get("filename", ""), str):
@@ -165,7 +171,10 @@ def validate_config(cfg: dict) -> dict:
 
 
 def load_config(paths: Paths) -> dict:
-    """读取 config.json 并与默认配置合并；文件不存在时写出一份默认配置。"""
+    """读取 config.json 并与默认配置合并；文件不存在时写出一份默认配置。
+
+    旧版 config.json 缺的新键（如 download.audio_format）由 deep_merge 自动补默认值。
+    """
     paths.ensure()
     if paths.config.is_file():
         try:

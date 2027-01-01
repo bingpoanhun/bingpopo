@@ -6,7 +6,7 @@
 >
 > 作者 [冰魄暗魂 / ShadowFrost](https://space.bilibili.com/2662258) · [GitHub @bingpoanhun](https://github.com/bingpoanhun) · [仓库源码](https://github.com/bingpoanhun/bingpopo)
 
-你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。下载按「一期一个文件夹」的归档布局落盘，每期带 `info.json` 元数据快照，每个追更项根目录自动维护一份 `索引.md`。只想听声音的追更目标可以开**音频模式**（`bingpopo add <链接> --audio-only`）：只下音频（`.m4a`）+ 封面，不下载视频。
+你告诉它盯谁（UP 主空间 / 收藏夹），它按间隔去扫：有新投稿、新收藏就自动入队下载；收藏夹里某条内容消失了，账本里记为 `deleted`，**已经下载到本地的文件原样保留**。下载按「一期一个文件夹」的归档布局落盘，每期带 `info.json` 元数据快照，每个追更项根目录自动维护一份 `索引.md`。只想听声音的追更目标可以开**音频模式**（`bingpopo add <链接> --audio-only`）：只下音频（默认 `.m4a`，也可选 `mp3` / `flac`）+ 封面，不下载视频。
 
 > 定位一句话：Bili23-Downloader 是「你贴链接、它帮你下」；bingpopo 是「盯着你关注的人和收藏夹，有新就自动下、被删了也留底」的后台服务。同一仓库里还有一位桌面搭档 **冰魄魄方舟（ShadowFrost，包名 `bingpopo-gui`）**：贴链接解析 / 选画质下载 / 浏览收藏夹，适合手动下单个视频；追更归档交给 CLI（或 GUI 里的「追更」页，见下文）。
 
@@ -47,10 +47,17 @@
   - UP 主：按发布时间从新到旧，遇到账本里已有的 bvid 即停；新投稿的**所有分P**都入队。
   - 收藏夹：翻页拉全量；新条目入队；本轮完整拉取成功时，账本里已有但列表里消失的条目标 `deleted`（文件保留）。
 - **下载**：DASH 最高可用画质（可配 qn / 编码）→ 视频+音频多线程分块下载（断点续传）→ ffmpeg 无损封装 mp4/mkv → 弹幕 XML、字幕 SRT、封面原图；默认同时下 2 个条目。
-- **音频模式（只要声音 + 封面）**：`bingpopo add <链接> --audio-only` 给某个追更项开「音频模式」（不想每次写也可以把 config 的 `download.audio_only` 设成 `true` 当默认；已有追更项用 `bingpopo mode <id> audio|video` 切换）。
-  - 下载时**跳过视频流**：不挑视频、不下载视频、不 merge、**不需要 ffmpeg**；用 `pick_audio` 取最佳音频流（或按 `download.audio_quality` 指定音质）**直接落盘 `.m4a`**（B 站 DASH 音频流原样直存，不重编码；老视频只有合成流 `durl` 时整段下到临时文件再用 ffmpeg `-c copy` 只抽音轨）。
-  - **弹幕 / 字幕跳过**（音频用不上），**封面照下**；`info.json` 标注 `"mode": "audio_only"` 和音频流信息（`stream` 里只有 `audio`）；`索引.md` 照常生成并多一行「模式：仅音频」。
-  - 多P 每 P 一个 `.m4a`：目录模板、文件名规则（`{title}` / `P{p:02d} {part}` / 乱名回退 `P{p:02d}`）完全同普通追更项，扩展名固定 `.m4a`（文件名模板里写了 `.mp4` / `.mkv` 会被换成 `.m4a`）。
+- **音频模式（只要声音 + 封面，多音频格式）**：`bingpopo add <链接> --audio-only` 给某个追更项开「音频模式」（不想每次写也可以把 config 的 `download.audio_only` 设成 `true` 当默认；已有追更项用 `bingpopo mode <id> audio|video` 切换）。
+  - 下载时**跳过视频流**：不挑视频、不下载视频、不 merge；用 `pick_audio` 取最佳音频流（按码率最高，含 B 站更高码率的 **Hi-Res 无损（FLAC）** / **杜比全景声（ec-3）** 音轨；也可用 `download.audio_quality` 指定 30280 / 30232 / 30216 / 30250 / 30251 等音质 id）。
+  - **输出格式可选**（`download.audio_format`，用 `bingpopo config download.audio_format mp3|flac|m4a` 或追更页下拉切换）：
+    - `m4a`（**默认**）：原流直接落盘，**不重编码、不需要 ffmpeg**（AAC / 杜比 ec-3 原样存进 MP4 容器）；
+    - `mp3`：ffmpeg `libmp3lame` 320k（CBR）转码；
+    - `flac`：ffmpeg `flac` 无损编码（源已经是 FLAC 时不重编码直接落盘）。
+  - **扩展名按音轨 codecs 定**：AAC → `.m4a`、FLAC（Hi-Res 无损）→ `.flac`（**`m4a` / `flac` 两档遇到 FLAC 原流都直接落 `.flac`，不重编码**）、杜比 ec-3 → `.m4a`（ec-3 放 MP4 容器合法）。
+  - **体积量级**：只下音频通常只有同一条视频体积的几分之一到十几分之一——实测同一条 109 秒视频（`BV1fd4y117xT`）：4K HEVC 视频流 72.9 MB → 最佳音频流 30280 直存 `.m4a` 4.3 MB（约 1/17）；另一条 213 秒视频最佳音频流直存 `.m4a` 为 5.4 MB。
+  - **弹幕 / 字幕跳过**（音频用不上），**封面照下**；`info.json` 标注 `"mode": "audio_only"`，`stream` 里只有 `audio` 并写上 `codec`（aac / flac / ec-3）与 `format`（最终落盘格式 m4a / flac / mp3）；`索引.md` 照常生成并多一行「模式：仅音频」。
+  - 老视频没有 DASH 音频流（只有合成流 `durl`）时：整段下到临时文件，`m4a` 档用 ffmpeg `-c copy` 只抽音轨，`mp3` / `flac` 档按所选格式转码。
+  - 多P 每 P 一个音频文件：目录模板、文件名规则（`{title}` / `P{p:02d} {part}` / 乱名回退 `P{p:02d}`）完全同普通追更项，扩展名跟着格式/音轨 codecs 走（文件名模板里写了 `.mp4` / `.mkv` 会被换成目标扩展名）。
   - `bingpopo list` 的「模式」列显示 `音频` / `视频`；`status` 每行带 `音频模式` / `视频模式`（`--json` 里是 `audio_only: true/false`）。
 - **归档布局**：`<downloads>/<watch名>/<YYYY-MM>/<YYYY-MM-DD> <标题> [<bvid>]/`；单P 文件名 `{title}.mp4`；多P 默认 `P{NN} {part}.mp4`，若分P名是 B 站自动生成的乱名（空、与标题相同、纯数字、`video_xxx`、UUID/32位hex、≥16位含数字的随机串）则只用 `P{NN}.mp4`；每期目录写 `info.json`。
 - **索引**：每个 watch 根目录一份 `索引.md`（日期 | 标题 | BV | 状态），每次 `once`/`run` 有变化自动重写；`bingpopo index [--watch N] [--all]` 可手动重建（默认跳过停用的 watch，`--all` 包含停用项，`--watch N` 指定项无论是否停用都建）；`deleted` 条目单列「已消失（本地留底）」区块。
@@ -81,7 +88,8 @@ Windows 上如果没有 ffmpeg：下载 ffmpeg 解压后把 `ffmpeg.exe` 所在�
 - **下载**：选画质（8K / 杜比视界 / HDR / 4K / 1080P60 …）、编码（AVC/HEVC/AV1）、音质、MP4/MKV；多线程分块 + 断点续传 + 暂停继续 + 多任务并行 + 全局限速
 - **收藏**：收藏夹 / 订阅合集 / 稍后再看 / 历史记录，虚拟化卡片网格（QListView + 模型 + 自绘 delegate，参考 Bili23 的列表实现）；每页 40 条、分页结果短时缓存 + 下一页预取 + 封面内存 LRU/磁盘缓存 + keep-alive 连接池
 - **追更**（v1.3 起）：侧边栏「追更」分栏，复用 CLI 的 `store / scheduler / watchlist / core` 后端操作同一份账本：
-  - 粘贴 UP 主空间链接或收藏夹链接添加追更项；可勾「音频模式（只下音频 .m4a + 封面）」「补下当前可见（backfill）」
+  - 粘贴 UP 主空间链接或收藏夹链接添加追更项；可勾「音频模式（只下音频 + 封面）」「补下当前可见（backfill）」
+  - 「音频格式」下拉（m4a 原流直存 / mp3 320k / flac 无损）：切换即写入 `config.json` 的 `download.audio_format`，之后下载的音频按所选格式保存
   - 每项可勾选启用/停用、切换音频模式；选中后「删除选中」
   - 「立即扫一轮」跑一轮 `run_round`（扫描 + 下载）；「常驻轮询：开/关」按所选间隔（5 分钟 ~ 6 小时）自动跑；「重建索引」重写全部 `索引.md`
   - 顶部账本统计（追更项 / 已下 / 待下 / 失败 / 已消失）与一行运行状态/日志；下方「已消失（本地留底）」列出被删收藏的本地文件
@@ -130,6 +138,7 @@ bingpopo login                                   # 扫码登录（可选；收�
 bingpopo status                                  # 登录是否有效、追更项与账本统计
 bingpopo add https://space.bilibili.com/2        # 追一个 UP 主：当前投稿记为已见，之后有新才下
 bingpopo add https://space.bilibili.com/2 --audio-only          # 音频模式：只要声音 + 封面，不下视频
+bingpopo config download.audio_format mp3        # 音频输出格式：m4a（默认，原流直存）/ mp3（320k）/ flac（无损）
 bingpopo add "https://space.bilibili.com/12345/favlist?fid=67890"   # 追一个收藏夹
 bingpopo add https://space.bilibili.com/2 --backfill   # 例外：把当前可见内容全部补下
 bingpopo list
@@ -164,14 +173,14 @@ bingpopo once --scan-only                        # 只扫描入账，不下载�
 |---|---|
 | `login` | 扫码登录，Cookie 保存到 `<data-dir>/cookies.json` |
 | `status [--json] [--offline]` | 显示登录是否有效、追更项、账本统计 |
-| `add <url> [--name N] [--backfill] [--no-fetch] [--audio-only]` | 添加 UP 主空间或收藏夹；默认只记基线、不下载历史；`--audio-only` = 音频模式（只下音频 `.m4a` + 封面，不下视频；不带这个开关时用 config 的 `download.audio_only` 作默认，带了以开关为准） |
+| `add <url> [--name N] [--backfill] [--no-fetch] [--audio-only]` | 添加 UP 主空间或收藏夹；默认只记基线、不下载历史；`--audio-only` = 音频模式（只下音频 + 封面，不下视频；输出格式看 `download.audio_format`：m4a 默认 / mp3 / flac；不带这个开关时用 config 的 `download.audio_only` 作默认，带了以开关为准） |
 | `list [--json]` | 列出追更项（「模式」列：音频 / 视频） |
-| `mode <id> <audio\|video>` | 切换追更项下载模式：`audio` = 音频模式（只下音频 `.m4a` + 封面），`video` = 视频 + 音频（默认）。只影响之后的下载，已下载的文件不转换、不删除 |
+| `mode <id> <audio\|video>` | 切换追更项下载模式：`audio` = 音频模式（只下音频 + 封面，格式看 `download.audio_format`），`video` = 视频 + 音频（默认）。只影响之后的下载，已下载的文件不转换、不删除 |
 | `remove <id>` | 移除追更项与账本（不删已下载文件） |
 | `index [--watch N] [--all]` | 重建 watch 根目录下的 `索引.md`：默认只重建启用的 watch；`--all` 包含停用（enabled=0）项；`--watch N` 只重建指定项（无论是否停用） |
 | `once [--scan-only]` | 扫描一轮并下载；有追更项扫描失败时退出码 1（其余项仍会继续处理） |
 | `run [--interval S] [--scan-only]` | 常驻循环；首次立即扫一轮；Ctrl-C / Ctrl-Break 干净退出（退出码 0） |
-| `config` | 显示数据目录与当前生效配置 |
+| `config [<键> <值>]` | 不带参数：显示数据目录与当前生效配置；带 `节.键 值`（如 `config download.audio_format mp3`）：校验后写入 `config.json`，非法值拒绝且不写入 |
 
 全局选项：`--data-dir DIR`（放在子命令前后均可），或环境变量 `BINGPOPO_DATA_DIR`。
 
@@ -228,16 +237,18 @@ downloads/
 
 ```
 downloads/碧诗/2026-07/2026-07-12 帮不帮？ [BV1ujNV6qEXg]/
-├── P01.m4a                    # 多P：每P一个 .m4a（命名规则同普通追更项）
+├── P01.m4a                    # 多P：每P一个音频文件（默认 m4a；mp3 / flac 档为 .mp3 / .flac）
 ├── P02 幕后花絮.m4a
-├── info.json                  # 带 "mode": "audio_only"，stream 里只有 audio
-└── P01.cover.jpg              # 封面照下（每P与对应 .m4a 同目录同名）
+├── info.json                  # 带 "mode": "audio_only"，stream 里只有 audio（含 codec/format）
+└── P01.cover.jpg              # 封面照下（每P与对应音频文件同目录同名）
 ```
 
-- 成品扩展名固定 `.m4a`（`download.container` 的 mp4/mkv 对它无效；文件名模板里写了 `.mp4`/`.mkv` 会替换成 `.m4a`）。
+- **输出格式**看 `download.audio_format`（默认 `m4a`）：`m4a` 原流直存不重编码、不需要 ffmpeg；`mp3` 用 ffmpeg `libmp3lame -b:a 320k`；`flac` 用 ffmpeg `flac` 无损编码。`download.container`（mp4/mkv）对音频模式无效；文件名模板里写了 `.mp4`/`.mkv`/`.m4a`/`.mp3`/`.flac` 都会换成目标扩展名。
+- **扩展名按音轨 `codecs` 判定**：AAC（`mp4a.*`）→ `.m4a`；FLAC（`flac`，B 站 Hi-Res 无损音轨）→ 在 `m4a` / `flac` 档都**直接落 `.flac`、不重编码**；杜比（`ec-3`）→ `.m4a`（ec-3 放 MP4 容器合法）。`pick_audio` 默认按码率最高取流，所以有 Hi-Res / 杜比音轨时会自动选到它们。
 - 不产出 `.danmaku.xml` / `.srt`；封面 `.cover.jpg` 照下（`download.cover=false` 时仍按配置不抓）。
-- DASH 音频流（fMP4）原样直存，**不重编码、不用 ffmpeg**；实测真实 B 站视频（213 秒）最佳音频流 30280 直存 `.m4a` 为 5.4MB，`ffprobe` 识别为 `mov,mp4,m4a` 容器、AAC-LC 48kHz 立体声，全片解码无错误。
-- 老视频没有 DASH 音频流（只有合成流 `durl`）时：整段下到 `<成品名>.durl.mp4` → `ffmpeg -map 0:a:0 -c copy` 只抽音轨 → 删临时文件。
+- `m4a` 档的 DASH 音频流（fMP4）原样直存，**不重编码、不用 ffmpeg**；实测真实 B 站视频（213 秒）最佳音频流 30280 直存 `.m4a` 为 5.4MB，`ffprobe` 识别为 `mov,mp4,m4a` 容器、AAC-LC 48kHz 立体声，全片解码无错误。体积量级：同一条 109 秒视频（`BV1fd4y117xT`）4K HEVC 视频流 72.9 MB → 最佳音频流 30280 直存 `.m4a` 4.3 MB（约 1/17）。
+- 需要转码时（`mp3` 档、`flac` 档遇到 AAC 源）：原流先下到 `<成品名>.src.m4s`，ffmpeg 转完写 `<成品名>.converting` 再原子改名，临时文件清理；转换失败该条目记失败（下一轮重试），不留半截成品。
+- 老视频没有 DASH 音频流（只有合成流 `durl`）时：整段下到 `<成品名>.durl.mp4` → `m4a` 档 `ffmpeg -map 0:a:0 -c copy` 只抽音轨（不重编码）；`mp3` / `flac` 档按所选格式转码 → 删临时文件。
 
 **多P 文件名规则**（`download.filename` 留空时的自动命名）：`P{NN} {part}`，但如果分P名被判为「乱名」则省略 `{part}`，只用 `P{NN}`。判为乱名的规则（`archive.is_meaningful_part_name`）：
 
@@ -279,7 +290,7 @@ downloads/碧诗/2026-07/2026-07-12 帮不帮？ [BV1ujNV6qEXg]/
 ```
 
 - 状态：`已下`（done）/ `待下`（pending、downloading）/ `失败`（failed）/ `已消失`（deleted，单独区块）。
-- 音频模式的追更项在头部多一行 `- 模式：仅音频（只下音频 .m4a + 封面，不下视频）`（紧跟在 `- 启用` 之后），其余列与区块不变。
+- 音频模式的追更项在头部多一行 `- 模式：仅音频（只下音频 + 封面，不下视频）`（紧跟在 `- 启用` 之后），其余列与区块不变。
 - 正常条目按日期倒序；多P条目每P一行，标题后附 `· P{NN}`，分P名正常时再附 ` {part}`（乱名不显示）。
 - 每次 `once` / `run` 里账本有变化（新入队、完成、失败、deleted、中断恢复）就重写对应 watch 的索引；`bingpopo index [--watch N] [--all]` 可随时手动重建：
   - 默认只重建**启用**（enabled=1）的 watch，**跳过停用的 watch**（其索引文件保持原样）；
@@ -323,13 +334,14 @@ downloads/碧诗/2026-07/2026-07-12 帮不帮？ [BV1ujNV6qEXg]/
 
 单P 时顶层还会平铺 `page / parts / cid / part / duration / url / file / stream / extras / mode / downloaded_at / fetched_at`。已存在成品再次触发下载时也会补齐/刷新 `info.json`（上次记下的 `stream` 选流信息会保留，不会被复用时的空值抹掉）。
 
-**音频模式条目**：顶层与 `pages` 每页都带 `"mode": "audio_only"`，`file` 是 `.m4a`，`stream` 里只有 `audio`、没有 `video`，`extras` 只有 `cover`（没有 danmaku/subtitle）：
+**音频模式条目**：顶层与 `pages` 每页都带 `"mode": "audio_only"`，`file` 是实际落盘文件（默认 `.m4a`；mp3 / flac 档或 Hi-Res FLAC 原流会不同），`stream` 里只有 `audio`、没有 `video`，`audio` 额外写 `codec`（`aac` / `flac` / `ec-3`）与 `format`（最终落盘格式 `m4a` / `flac` / `mp3`），`extras` 只有 `cover`（没有 danmaku/subtitle）：
 
 ```json
 {
   "mode": "audio_only",
-  "file": "标题.m4a",
-  "stream": {"audio": {"id": 30280, "bandwidth": 203786, "codecs": "mp4a.40.2"}},
+  "file": "标题.flac",
+  "stream": {"audio": {"id": 30251, "bandwidth": 1500000, "codecs": "flac",
+                       "codec": "flac", "format": "flac"}},
   "extras": {"cover": "标题.cover.jpg"}
 }
 ```
@@ -351,6 +363,7 @@ downloads/碧诗/2026-07/2026-07-12 帮不帮？ [BV1ujNV6qEXg]/
     "audio_quality": 0,
     "container": "mp4",
     "audio_only": false,
+    "audio_format": "m4a",
     "template": "{year}-{month}/{year}-{month}-{day} {title} [{bvid}]",
     "filename": "",
     "danmaku": true,
@@ -379,9 +392,10 @@ downloads/碧诗/2026-07/2026-07-12 帮不帮？ [BV1ujNV6qEXg]/
 | `download.threads` | `8` | 单个文件的分块下载线程数 |
 | `download.quality` | `0` | 画质 qn：`0` 最高可用；`80`=1080P、`64`=720P、`32`=480P、`16`=360P |
 | `download.codec` | `"auto"` | `auto`（优先 HEVC）/ `avc` / `hevc` / `av1` |
-| `download.audio_quality` | `0` | 音质 id：`0` 最高码率（30280=192K、30232=132K、30216=64K） |
-| `download.container` | `"mp4"` | `mp4` 或 `mkv`（音频模式的 `.m4a` 不受它影响） |
+| `download.audio_quality` | `0` | 音质 id：`0` 最高码率（30280=192K、30232=132K、30216=64K，账号有权限时含 30250=杜比全景声、30251=Hi-Res 无损、30380=杜比 ec-3） |
+| `download.container` | `"mp4"` | `mp4` 或 `mkv`（音频模式不受它影响，扩展名按音轨 codecs 与 `download.audio_format` 定） |
 | `download.audio_only` | `false` | 音频模式默认值：`true` 时 `add` 不带 `--audio-only` 也按音频模式新建追更项；带 `--audio-only` 以开关为准；已有追更项用 `mode <id> audio\|video` 切换 |
+| `download.audio_format` | `"m4a"` | 音频模式输出格式：`m4a`（默认，原流直存不重编码）/ `mp3`（ffmpeg libmp3lame 320k）/ `flac`（ffmpeg flac 无损，源已是 FLAC 时直接落盘）；用 `bingpopo config download.audio_format mp3` 或追更页「音频格式」下拉修改；原流是 FLAC（Hi-Res）时 `m4a` / `flac` 都直接落 `.flac` |
 | `download.template` | 归档布局（见上） | 相对 `<下载根>/<watch 名>/` 的**目录模板**，可含 `/` 分多级；空串 = 直接放 watch 根目录 |
 | `download.filename` | `""` | **文件名模板**；留空自动：单P `{title}`，多P `P{p:02d} {part}` |
 | `download.danmaku` / `subtitle` / `cover` | `true` | 是否保存弹幕 XML / 字幕 SRT / 封面原图（与视频同目录同名） |
@@ -424,7 +438,7 @@ downloads/碧诗/2026-07/2026-07-12 帮不帮？ [BV1ujNV6qEXg]/
 
 ### 账本与状态
 
-`watches`：`id / kind(up|fav) / target_id / name / added_at / enabled / audio_only / baseline / last_poll_at / last_error`。`audio_only` 为 `1` 表示该追更项处于音频模式（只下音频 `.m4a` + 封面），默认 `0`（视频模式）。`baseline` 为 JSON：UP 主 `{"pubdate": N}`、收藏夹 `{"bvids": [...]}`，或 `{"pending": true}` 表示「基线待建立」。
+`watches`：`id / kind(up|fav) / target_id / name / added_at / enabled / audio_only / baseline / last_poll_at / last_error`。`audio_only` 为 `1` 表示该追更项处于音频模式（只下音频 + 封面，格式看 `download.audio_format`），默认 `0`（视频模式）。`baseline` 为 JSON：UP 主 `{"pubdate": N}`、收藏夹 `{"bvids": [...]}`，或 `{"pending": true}` 表示「基线待建立」。
 
 `items`：`watch_id / bvid / cid / page / parts / title / part / up_name / up_mid / cover / pubdate / duration / status / file_path / error / attempts / first_seen / last_seen / downloaded_at`，唯一约束 `(watch_id, bvid, cid, page)`。
 
@@ -483,8 +497,8 @@ pending ──> downloading ──> done
 - 收藏夹条目非常多（超过 `poll.max_fav_pages` 页）时：拿不到完整列表 → 不建立基线（保持 `pending`）也不做 deleted 判定；需调大页数上限或 `--backfill`。
 - 不删除、不移动、不改名本地文件；`remove` 只删账本；模板改动只影响之后的新下载，旧布局文件原样保留。
 - 未登录可下公开内容，但画质/收藏夹受账号权限限制；不绕过付费或大会员限制。
-- 音频模式只保存音频原流（AAC `.m4a`，不转码成 mp3 / flac、不改码率）；想换音质用 `download.audio_quality` 选 30280/30232/30216。没有 DASH 音频流的老视频（只有 `durl` 合成流）仍需 ffmpeg 抽音轨，且会先下完整段合成流。
-- 音频模式切换（`mode` / `--audio-only`）只影响之后的下载：已下载的 `.mp4` / `.m4a` 不转换、不删除；同一追更项中途切模式，旧条目保留原文件。
+- 音频模式默认只保存音频原流（AAC `.m4a`，不重编码不改码率）；需要 mp3 / flac 时设 `download.audio_format`（ffmpeg 转码）；想选音质用 `download.audio_quality`（30280/30232/30216/30250/30251…，`0` 取码率最高）。没有 DASH 音频流的老视频（只有 `durl` 合成流）仍需 ffmpeg 抽音轨，且会先下完整段合成流。
+- 音频模式切换（`mode` / `--audio-only`）或修改 `download.audio_format` 只影响之后的下载：已下载的文件（`.mp4` / `.m4a` / `.mp3` / `.flac`）不转换、不删除；同一追更项中途切格式/模式，旧条目保留原文件。
 - 通知只有通用 webhook，未内置各 IM 的专用格式。
 
 ---
@@ -507,7 +521,7 @@ pytest                      # 全套测试（含 GUI 离屏回归），全部 mo
 ```
 
 - 源码：`bingpopo/`（`core.py` 接口与下载内核、`store.py` SQLite 账本、`watchlist.py` 链接识别与基线、`scheduler.py` 轮询/下载调度、`archive.py` 归档布局（`info.json` / `索引.md` / 分P乱名判定）、`notify.py` webhook、`cli.py` 命令行、`config.py` 配置与路径、`qr.py` 纯标准库二维码）。
-- 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、默认/待建立基线、收藏夹 deleted 标记、未拉全不误标、重试上限、归档布局与模板、分P乱名判定与文件名回退、`info.json`、`索引.md` 生成/按需重写/`index` 默认跳过停用项、下载流水线、音频模式（`--audio-only` 参数与 config 默认值、`mode` 切换、只下音频不 merge、`.m4a` 命名、多P、`durl` 抽音轨回退、无音频报错、`info.json` 的 `mode`/`stream`、`索引.md` 模式行、旧库 `watches.audio_only` 迁移）、webhook（本地 HTTP 服务）、CLI 参数与各命令。
+- 测试：`tests/` 用 `FakeClient` / `FakeDownloader` 模拟接口与下载，覆盖账本去重、增量检测、默认/待建立基线、收藏夹 deleted 标记、未拉全不误标、重试上限、归档布局与模板、分P乱名判定与文件名回退、`info.json`、`索引.md` 生成/按需重写/`index` 默认跳过停用项、下载流水线、音频模式（`--audio-only` 参数与 config 默认值、`mode` 切换、只下音频不 merge、`.m4a` 默认命名、`audio_format` m4a/mp3/flac 与 codec→扩展名（AAC→.m4a / FLAC→.flac / ec-3→.m4a）、Hi-Res FLAC 不重编码、真实 ffmpeg 转 mp3/flac 后可解码、`config` 命令改格式与非法值拒绝、多P、`durl` 抽音轨/转码回退、无音频报错、`info.json` 的 `mode`/`stream.codec`/`format`、`索引.md` 模式行、旧库 `watches.audio_only` 迁移）、webhook（本地 HTTP 服务）、CLI 参数与各命令。
 
 ---
 

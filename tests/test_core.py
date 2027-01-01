@@ -262,3 +262,127 @@ def test_api_default_still_raises_login_required(monkeypatch):
     client = make_client(monkeypatch, [(API + "/x/web-interface/nav", payload)])
     with pytest.raises(LoginRequired):
         client._api(API + "/x/web-interface/nav")
+
+
+# --------------------------------------------------------------------------
+# 音频模式：格式选择 / codec→扩展名 / ffmpeg 转码（真实 ffmpeg，缺了跳过）
+# --------------------------------------------------------------------------
+
+def test_audio_codec_to_ext_mapping():
+    from bingpopo.core import (audio_codec_kind, audio_ext_for, audio_needs_transcode,
+                               audio_out_format, normalize_audio_format)
+    # 默认 m4a 档：AAC → .m4a，FLAC（Hi-Res）→ .flac 不重编码，杜比 ec-3 → .m4a
+    assert audio_codec_kind("mp4a.40.2") == "aac"
+    assert audio_codec_kind("mp4a.40.5") == "aac"
+    assert audio_codec_kind("flac") == "flac"
+    assert audio_codec_kind("ec-3") == "ec-3"
+    assert audio_codec_kind("") == "aac"
+    assert audio_ext_for("mp4a.40.2", "m4a") == ".m4a"
+    assert audio_ext_for("flac", "m4a") == ".flac"
+    assert audio_ext_for("ec-3", "m4a") == ".m4a"
+    # flac 档：AAC → .flac 需转码；原流 FLAC → .flac 不转码
+    assert audio_ext_for("mp4a.40.2", "flac") == ".flac"
+    assert audio_needs_transcode("mp4a.40.2", "flac") is True
+    assert audio_needs_transcode("flac", "flac") is False
+    assert audio_needs_transcode("ec-3", "flac") is True
+    # mp3 档：一律 .mp3 需转码（含 FLAC 原流）
+    assert audio_ext_for("mp4a.40.2", "mp3") == ".mp3"
+    assert audio_ext_for("flac", "mp3") == ".mp3"
+    assert audio_ext_for("ec-3", "mp3") == ".mp3"
+    assert audio_needs_transcode("mp4a.40.2", "mp3") is True
+    assert audio_needs_transcode("flac", "mp3") is True
+    assert audio_needs_transcode("ec-3", "mp3") is True
+    # m4a 档永不转码（原流直存）
+    assert audio_needs_transcode("mp4a.40.2", "m4a") is False
+    assert audio_needs_transcode("flac", "m4a") is False
+    assert audio_needs_transcode("ec-3", "m4a") is False
+    # 格式名归一化：空 / 非法回退默认 m4a
+    assert normalize_audio_format("") == "m4a"
+    assert normalize_audio_format("MP3") == "mp3"
+    assert normalize_audio_format("wav") == "m4a"
+    assert audio_out_format("flac", "m4a") == "flac"
+    assert audio_out_format("mp4a.40.2", "mp3") == "mp3"
+
+
+def test_pick_audio_prefers_highest_bandwidth_including_dolby_and_hires():
+    from bingpopo.core import pick_audio
+    src = {"audios": [
+        {"id": 30216, "bandwidth": 64000, "codecs": "mp4a.40.2", "url": "64"},
+        {"id": 30280, "bandwidth": 192000, "codecs": "mp4a.40.2", "url": "192"},
+        {"id": 30251, "bandwidth": 1500000, "codecs": "flac", "url": "hires"},
+        {"id": 30250, "bandwidth": 448000, "codecs": "ec-3", "url": "dolby"},
+    ]}
+    assert pick_audio(src)["id"] == 30251            # 码率最高 = Hi-Res 无损
+    assert pick_audio(src, want_id=30250)["codecs"] == "ec-3"   # 可指定杜比
+    assert pick_audio(src, want_id=999)["id"] == 30251          # 不存在回退最高码率
+    src2 = {"audios": [{"id": 30280, "bandwidth": 192000, "codecs": "mp4a.40.2"},
+                       {"id": 30250, "bandwidth": 300000, "codecs": "ec-3"}]}
+    assert pick_audio(src2)["id"] == 30250           # 杜比码率高出 192K 时默认就选杜比
+    assert pick_audio({"audios": []}) is None
+
+
+def _ffprobe_next_to(ffmpeg):
+    import shutil
+    cand = shutil.which("ffprobe")
+    if cand:
+        return cand
+    p = ffmpeg.rsplit(".", 1)[0] + ".exe"
+    return p if p != ffmpeg and __import__("os").path.isfile(p) else None
+
+
+def _ffprobe_stream(path, ffprobe):
+    import subprocess
+    r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "a:0",
+                        "-show_entries", "stream=codec_name,bit_rate,channels,sample_rate",
+                        "-of", "json", str(path)],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)["streams"][0]
+
+
+def _ffmpeg_decodes_clean(path, ffmpeg):
+    import subprocess
+    r = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-f", "null", "-"],
+                       capture_output=True, text=True, timeout=120)
+    return r.returncode == 0 and not (r.stderr or "").strip()
+
+
+def test_transcode_audio_real_ffmpeg_mp3_and_flac(tmp_path):
+    """真实 ffmpeg：AAC 源 → mp3（libmp3lame 320k）/ flac（无损），产物可解码播放。"""
+    import subprocess
+    from bingpopo.core import find_ffmpeg, transcode_audio
+    ff = find_ffmpeg()
+    if not ff:
+        pytest.skip("本机没有 ffmpeg")
+    ffprobe = _ffprobe_next_to(ff)
+    if not ffprobe:
+        pytest.skip("本机没有 ffprobe")
+    src = tmp_path / "src.m4a"
+    r = subprocess.run([ff, "-y", "-v", "error", "-f", "lavfi",
+                        "-i", "sine=frequency=440:duration=1.5",
+                        "-c:a", "aac", "-b:a", "128k", str(src)],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and src.stat().st_size > 0, r.stderr
+
+    mp3 = tmp_path / "out.mp3"
+    ok, msg = transcode_audio(str(src), str(mp3), "mp3")
+    assert ok, msg
+    assert mp3.is_file() and mp3.stat().st_size > 0
+    assert not (tmp_path / "out.mp3.converting").exists()
+    st = _ffprobe_stream(mp3, ffprobe)
+    assert st["codec_name"] == "mp3"
+    assert int(st["bit_rate"]) // 1000 in range(315, 325)   # CBR 320k
+    assert _ffmpeg_decodes_clean(mp3, ff)
+
+    flac = tmp_path / "out.flac"
+    ok, msg = transcode_audio(str(src), str(flac), "flac")
+    assert ok, msg
+    assert flac.is_file() and flac.stat().st_size > 0
+    assert _ffprobe_stream(flac, ffprobe)["codec_name"] == "flac"
+    assert _ffmpeg_decodes_clean(flac, ff)
+
+    # 不存在的输入：返回失败、不留半截成品
+    bad = tmp_path / "bad.mp3"
+    ok, msg = transcode_audio(str(tmp_path / "missing.m4a"), str(bad), "mp3")
+    assert not ok and msg
+    assert not bad.exists() and not (tmp_path / "bad.mp3.converting").exists()

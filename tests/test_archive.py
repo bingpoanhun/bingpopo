@@ -276,7 +276,7 @@ def test_write_index_creates_root_and_file(tmp_path):
 def test_build_index_markdown_audio_only_watch_marks_mode():
     audio_watch = dict(_watch(), audio_only=1)
     text = build_index_markdown(audio_watch, _items(), now="t")
-    assert "- 模式：仅音频（只下音频 .m4a + 封面，不下视频）" in text
+    assert "- 模式：仅音频（只下音频 + 封面，不下视频）" in text
     # 索引照常生成：条目表与已消失区块都在
     assert "| 日期 | 标题 | BV | 状态 |" in text
     assert "| BV_GONE | 已消失 |" in text

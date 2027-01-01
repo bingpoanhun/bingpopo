@@ -169,6 +169,59 @@ def find_ffmpeg():
     return shutil.which("ffmpeg")
 
 
+# --------------------------------------------------------------------------
+# 音频模式：输出格式与扩展名（AAC→.m4a / FLAC→.flac / 杜比 ec-3→.m4a）
+# --------------------------------------------------------------------------
+
+# 音频模式可选输出格式：m4a（默认，原流直存）/ mp3（libmp3lame 320k）/ flac（无损）
+AUDIO_FORMATS = ("m4a", "mp3", "flac")
+
+
+def normalize_audio_format(value):
+    """配置值 → 小写格式名；未知/空回退默认 m4a。"""
+    fmt = str(value or "").strip().lower()
+    return fmt if fmt in AUDIO_FORMATS else "m4a"
+
+
+def audio_codec_kind(codecs):
+    """把 DASH 音轨 codecs 字符串归类：aac / flac / ec-3（杜比）。未知按 aac。"""
+    c = str(codecs or "").strip().lower()
+    if c.startswith("flac"):
+        return "flac"
+    if "ec-3" in c or "eac3" in c or c.startswith("ac-3"):
+        return "ec-3"
+    return "aac"
+
+
+def audio_ext_for(codecs, audio_format="m4a"):
+    """按音轨 codecs + 输出格式决定落盘扩展名。
+
+    * 原流是 FLAC（Hi-Res 无损）：m4a / flac 档都直接落 ``.flac``（不重编码）；
+    * 杜比（ec-3）：``.m4a``（ec-3 放 MP4 容器合法），m4a 档原样直存；
+    * 其余 AAC：m4a 档 ``.m4a``；mp3 档 ``.mp3``；flac 档 ``.flac``。
+    """
+    fmt = normalize_audio_format(audio_format)
+    if fmt == "m4a":
+        return ".flac" if audio_codec_kind(codecs) == "flac" else ".m4a"
+    return ".%s" % fmt
+
+
+def audio_out_format(codecs, audio_format="m4a"):
+    """最终文件格式标签（m4a / flac / mp3），写进 info.json 的 stream.audio.format。"""
+    return audio_ext_for(codecs, audio_format).lstrip(".")
+
+
+def audio_needs_transcode(codecs, audio_format="m4a"):
+    """该音轨落到目标格式是否需要 ffmpeg 重编码。"""
+    fmt = normalize_audio_format(audio_format)
+    kind = audio_codec_kind(codecs)
+    if fmt == "m4a":
+        return False                      # 原流直存（AAC / ec-3 → .m4a，FLAC → .flac）
+    if fmt == "flac":
+        return kind != "flac"             # 源已是 FLAC 就不再编码
+    return True                           # mp3 一定重编码（libmp3lame 320k）
+
+
 def _headers(referer=REFERER):
     try:
         u = urllib.parse.urlsplit(referer or "")
@@ -995,6 +1048,52 @@ class BiliClient:
             return False, "合并异常：%s" % e
 
 
+def transcode_audio(src_path, out_path, audio_format):
+    """把已下载的音频流（或 durl 临时文件）转成 mp3 / flac / m4a。返回 (ok, msg)。
+
+    * ``mp3``：``libmp3lame -b:a 320k``
+    * ``flac``：``flac`` 无损编码
+    * ``m4a``：``-c:a copy`` 封进 MP4（不重编码；直接落盘不经过这里）
+    先写 ``<out>.converting`` 再原子改名，中途失败不会留下半截成品。
+    """
+    ff = find_ffmpeg()
+    if not ff:
+        return False, "找不到 ffmpeg（请安装并加入 PATH，或设置 BINGPOPO_FFMPEG）"
+    fmt = normalize_audio_format(audio_format)
+    if fmt == "mp3":
+        codec_args = ["-c:a", "libmp3lame", "-b:a", "320k", "-f", "mp3"]
+    elif fmt == "flac":
+        codec_args = ["-c:a", "flac", "-f", "flac"]
+    else:
+        codec_args = ["-c:a", "copy", "-movflags", "+faststart", "-f", "mp4"]
+    tmp_out = out_path + ".converting"
+    cmd = [ff, "-y", "-i", src_path, "-vn", "-map", "0:a:0"] + codec_args + [tmp_out]
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           creationflags=flags, timeout=1800)
+        if p.returncode != 0:
+            msg = p.stdout.decode("utf-8", "replace")[-300:]
+            try:
+                if os.path.exists(tmp_out):
+                    os.remove(tmp_out)
+            except OSError as e:
+                log.debug("清理转换临时文件失败: %s", e)
+            return False, "音频转换失败：" + msg.replace("\n", " ")
+        try:
+            os.replace(tmp_out, out_path)
+        except OSError as e:
+            return False, "写入音频成品失败：%s" % e
+        return True, "ok"
+    except Exception as e:
+        try:
+            if os.path.exists(tmp_out):
+                os.remove(tmp_out)
+        except OSError as e2:
+            log.debug("清理转换临时文件失败: %s", e2)
+        return False, "音频转换异常：%s" % e
+
+
 def _srt_ts(sec):
     try:
         sec = float(sec)
@@ -1032,7 +1131,12 @@ def pick_video(streams, want_qn=0, want_codec="auto"):
 
 
 def pick_audio(streams, want_id=0):
-    """按音质 id 选音轨；want_id=0 或不存在时取码率最高的一条。"""
+    """按音质 id 选音轨；want_id=0 或不存在时取码率最高的一条。
+
+    ``streams["audios"]`` 里已包含 dash.audio 与 dash.dolby.audio 的全部音轨
+    （30216 64K / 30232 132K / 30280 192K / 30250 杜比全景声 / 30251 Hi-Res 无损 /
+    30380 杜比 ec-3），所以按 bandwidth 取最大自然会把更高码率的杜比/Hi-Res 音轨选进来。
+    """
     auds = streams.get("audios") or []
     if not auds:
         return None

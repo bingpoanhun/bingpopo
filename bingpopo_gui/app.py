@@ -65,6 +65,7 @@ else:
 sys.path.insert(0, BASE_DIR)
 
 from bingpopo import config as bp_config
+from bingpopo_gui import __version__ as APP_VERSION
 from bingpopo_gui import core
 from bingpopo_gui.core import (BiliClient, BiliError, Cancelled, QN_TEXT,
                                fmt_size, fmt_duration, sanitize_filename,
@@ -88,7 +89,6 @@ from qfluentwidgets import (FluentWindow, NavigationItemPosition, FluentIcon,
                             Pivot, SegmentedWidget, TransparentToolButton,
                             FlowLayout, isDarkTheme)
 
-APP_VERSION = '1.4.0'
 APP_TITLE = '冰魄魄方舟'
 APP_EN_TITLE = 'ShadowFrost'
 APP_ID = 'bingpopo-gui'

@@ -1,6 +1,12 @@
 ﻿冰魄魄方舟（ShadowFrost）更新日志
 ================================
 
+v1.5.0 · 2027-01-01
+- 音频模式支持多音频格式：config 新增 download.audio_format = m4a（默认，原流直存不重编码）/ mp3（ffmpeg libmp3lame 320k）/ flac（ffmpeg flac 无损）；`bingpopo config download.audio_format mp3|flac|m4a` 可改，追更页新增「音频格式」下拉（切换即写配置）。
+- 扩展名按音轨 codecs 判定：AAC → .m4a、FLAC（Hi-Res 无损）→ .flac、杜比 ec-3 → .m4a（MP4 容器合法）；原流已是 FLAC 时 m4a / flac 两档都直接落 .flac 不重编码；pick_audio 仍取最高码率（含 Hi-Res / 杜比音轨）。
+- info.json 的 stream.audio 增加 codec / format 字段。
+- README 音频模式节补全格式 / 音质 / 体积说明（实测 109 秒视频 4K HEVC 72.9 MB → 音频 4.3 MB）；新增 pytest 用例（codec→扩展名、真实 ffmpeg 转码后可解码、配置校验、默认 m4a 行为不变）。
+
 v1.4.0 · 2027-01-01
 - 改名：冰魄魄 GUI → 冰魄魄方舟（英文名 ShadowFrost）。安装目录、exe、快捷方式同步改名；数据目录不变，原有设置/登录态/任务全部保留。
 - 收藏页提速：

@@ -12,7 +12,8 @@ import time
 import unicodedata
 
 from . import __version__, archive, qr
-from .config import ConfigError, Paths, load_config, resolve_data_dir
+from .config import (ConfigError, DEFAULT_CONFIG, Paths, load_config,
+                     resolve_data_dir, save_config, validate_config)
 from .core import BiliClient
 from .scheduler import Scheduler
 from .store import DuplicateWatch, Store
@@ -303,7 +304,9 @@ def cmd_add(args, paths: Paths, cfg, store: Store) -> int:
         log.debug("初始化索引失败：%s", e)
 
     target_text = "%s %s" % ("space" if kind == "up" else "fav", target)
-    mode_note = "；音频模式：只下音频（.m4a）+ 封面，不下视频" if audio_only else ""
+    audio_fmt = str((cfg.get("download") or {}).get("audio_format") or "m4a").lower()
+    audio_ext = {"mp3": ".mp3", "flac": ".flac"}.get(audio_fmt, ".m4a")
+    mode_note = ("；音频模式：只下音频（%s）+ 封面，不下视频" % audio_ext) if audio_only else ""
     if baseline_state == "backfill":
         print("已添加 #%d [%s] %s（目标 %s）%s；--backfill：下一轮 `bingpopo once` 会把当前可见条目全部入队下载。"
               % (wid, KIND_TEXT[kind], name, target_text, mode_note))
@@ -320,7 +323,9 @@ def cmd_add(args, paths: Paths, cfg, store: Store) -> int:
     if baseline_state == "backfill":
         print("提示：只想追添加之后的新内容，去掉 --backfill 重新添加即可（默认只记基线）。")
     if audio_only:
-        print("提示：音频模式只保存音频（.m4a）和封面（不抓弹幕/字幕）；用 `bingpopo mode %d video` 可切回视频模式。" % wid)
+        print("提示：音频模式只保存音频（%s）和封面（不抓弹幕/字幕）；"
+              "用 `bingpopo config download.audio_format mp3|flac` 可换输出格式，"
+              "用 `bingpopo mode %d video` 可切回视频模式。" % (audio_ext, wid))
     return 0
 
 
@@ -404,7 +409,7 @@ def cmd_remove(args, paths: Paths, cfg, store: Store) -> int:
 
 
 def cmd_mode(args, paths: Paths, cfg, store: Store) -> int:
-    """切换追更项的下载模式：audio = 只下音频（.m4a）+ 封面；video = 视频 + 音频。"""
+    """切换追更项的下载模式：audio = 只下音频（按 download.audio_format，默认 .m4a）+ 封面；video = 视频 + 音频。"""
     w = store.get_watch(args.id)
     if not w:
         print("没有 id=%d 的追更项" % args.id)
@@ -417,8 +422,10 @@ def cmd_mode(args, paths: Paths, cfg, store: Store) -> int:
         return 0
     store.set_watch_audio_only(w["id"], audio_only)
     if audio_only:
-        print("已切换 #%d [%s] %s 为音频模式：之后的新条目只下音频（.m4a）+ 封面，不下视频、不抓弹幕/字幕。"
-              % (w["id"], KIND_TEXT.get(w["kind"], w["kind"]), w["name"]))
+        audio_fmt = str((cfg.get("download") or {}).get("audio_format") or "m4a").lower()
+        audio_ext = {"mp3": ".mp3", "flac": ".flac"}.get(audio_fmt, ".m4a")
+        print("已切换 #%d [%s] %s 为音频模式：之后的新条目只下音频（%s）+ 封面，不下视频、不抓弹幕/字幕。"
+              % (w["id"], KIND_TEXT.get(w["kind"], w["kind"]), w["name"], audio_ext))
     else:
         print("已切换 #%d [%s] %s 为视频模式：之后的新条目下载视频 + 音频并封装。"
               % (w["id"], KIND_TEXT.get(w["kind"], w["kind"]), w["name"]))
@@ -518,7 +525,58 @@ def cmd_run(args, paths: Paths, cfg, store: Store) -> int:
                 return 0
 
 
+def _parse_config_value(default_value, raw):
+    """按默认值类型解析命令行里的配置值（bool / int / float / str）。"""
+    if isinstance(default_value, bool):
+        s = str(raw).strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off"):
+            return False
+        raise ValueError("需要 true / false，收到 %r" % raw)
+    if isinstance(default_value, int):
+        try:
+            return int(str(raw).strip())
+        except ValueError:
+            raise ValueError("需要整数，收到 %r" % raw)
+    if isinstance(default_value, float):
+        try:
+            return float(str(raw).strip())
+        except ValueError:
+            raise ValueError("需要数字，收到 %r" % raw)
+    return str(raw)
+
+
 def cmd_config(args, paths: Paths, cfg, store: Store) -> int:
+    """显示当前配置；``config <节.键> <值>`` 修改配置并写回 config.json。"""
+    if args.key:
+        if args.value is None:
+            print("用法：bingpopo config <配置项> <值>  例如：bingpopo config download.audio_format mp3")
+            return 2
+        parts = args.key.split(".")
+        if len(parts) != 2:
+            print("配置项需写成 节.键，例如 download.audio_format（audio_format 可取 m4a / mp3 / flac）")
+            return 2
+        sec, key = parts
+        defaults = DEFAULT_CONFIG.get(sec) or {}
+        if key not in defaults:
+            names = "、".join("%s.%s" % (s, k) for s in DEFAULT_CONFIG for k in DEFAULT_CONFIG[s])
+            print("没有这个配置项：%s（可用：%s）" % (args.key, names))
+            return 2
+        try:
+            val = _parse_config_value(defaults[key], args.value)
+        except ValueError as e:
+            print("配置值无效：%s" % e)
+            return 2
+        old = (cfg.get(sec) or {}).get(key)
+        cfg.setdefault(sec, {})[key] = val
+        try:
+            validate_config(cfg)
+        except ConfigError as e:
+            print("配置值无效：%s" % e)
+            return 1
+        save_config(paths, cfg)
+        print("已更新 %s：%r → %r（已写入 %s）" % (args.key, old, val, paths.config))
     print("数据目录：%s" % paths.root)
     print("配置文件：%s" % paths.config)
     print("当前生效配置：")
@@ -565,7 +623,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-fetch", action="store_true",
                    help="不联网：不解析名称、不抓初始列表；首次轮询时自动把当时可见内容记为基线")
     p.add_argument("--audio-only", action="store_true", default=None,
-                   help="音频模式：该追更项只下音频（.m4a）+ 封面，不下视频、不抓弹幕/字幕"
+                   help="音频模式：该追更项只下音频（按 download.audio_format 输出 m4a/mp3/flac，默认 .m4a）"
+                        "+ 封面，不下视频、不抓弹幕/字幕"
                         "（不带此开关时用 config 的 download.audio_only 作默认）")
     p.set_defaults(func=cmd_add)
 
@@ -574,7 +633,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_list)
 
     p = sub.add_parser("mode", parents=[data_parent],
-                       help="切换追更项的下载模式：audio = 只下音频（.m4a）+ 封面；video = 视频 + 音频")
+                       help="切换追更项的下载模式：audio = 只下音频 + 封面；video = 视频 + 音频")
     p.add_argument("id", type=int, help="追更项 ID")
     p.add_argument("mode", choices=("audio", "video"), help="audio 或 video")
     p.set_defaults(func=cmd_mode)
@@ -603,7 +662,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--scan-only", action="store_true", help="只扫描入账，不下载")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("config", parents=[data_parent], help="显示数据目录与当前生效配置")
+    p = sub.add_parser("config", parents=[data_parent],
+                       help="显示或修改配置：config <配置项> <值>（如 config download.audio_format mp3）")
+    p.add_argument("key", nargs="?", help="配置项（节.键），如 download.audio_format")
+    p.add_argument("value", nargs="?", help="新值，如 mp3 / flac / m4a")
     p.set_defaults(func=cmd_config)
 
     return parser

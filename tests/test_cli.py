@@ -809,3 +809,97 @@ def test_invalid_audio_only_config_returns_1(capsys, tmp_path):
     (d / "config.json").write_text('{"download": {"audio_only": "yes"}}', encoding="utf-8")
     code, out, _ = run(capsys, "--data-dir", str(d), "list")
     assert code == 1 and "download.audio_only" in out
+
+
+# --------------------------------------------------------------------------
+# 音频输出格式：download.audio_format 配置校验 + `bingpopo config` 修改
+# --------------------------------------------------------------------------
+
+def test_audio_format_default_and_invalid_config(capsys, tmp_path):
+    d = tmp_path / "fmt_default"
+    code, out, _ = run(capsys, "--data-dir", str(d), "config")
+    assert code == 0
+    assert '"audio_format": "m4a"' in out and '"audio_only": false' in out
+
+    bad = tmp_path / "fmt_bad"
+    bad.mkdir()
+    (bad / "config.json").write_text('{"download": {"audio_format": "wav"}}',
+                                     encoding="utf-8")
+    code, out, _ = run(capsys, "--data-dir", str(bad), "list")
+    assert code == 1 and "download.audio_format" in out
+    assert "m4a / mp3 / flac" in out
+
+
+def test_config_command_sets_audio_format(capsys, data_dir):
+    d = str(data_dir)
+    code, out, _ = run(capsys, "--data-dir", d, "config",
+                       "download.audio_format", "mp3")
+    assert code == 0
+    assert "已更新 download.audio_format" in out and "'mp3'" in out
+    assert '"audio_format": "mp3"' in out
+    saved = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+    assert saved["download"]["audio_format"] == "mp3"
+
+    # 重新读取（后续命令生效）
+    code, out, _ = run(capsys, "--data-dir", d, "config")
+    assert code == 0 and '"audio_format": "mp3"' in out
+
+    # 切 flac 再切回 m4a
+    code, out, _ = run(capsys, "--data-dir", d, "config",
+                       "download.audio_format", "flac")
+    assert code == 0 and '"audio_format": "flac"' in out
+    code, out, _ = run(capsys, "--data-dir", d, "config",
+                       "download.audio_format", "m4a")
+    assert code == 0 and '"audio_format": "m4a"' in out
+
+    # 非法值：拒绝且不写入
+    code, out, _ = run(capsys, "--data-dir", d, "config",
+                       "download.audio_format", "wav")
+    assert code == 1 and "download.audio_format" in out
+    saved = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+    assert saved["download"]["audio_format"] == "m4a"
+
+    # 其他类型：布尔 / 整数 / 未知键 / 缺值 / 格式错误
+    code, out, _ = run(capsys, "--data-dir", d, "config",
+                       "download.audio_only", "true")
+    assert code == 0 and '"audio_only": true' in out
+    code, out, _ = run(capsys, "--data-dir", d, "config",
+                       "download.concurrency", "4")
+    assert code == 0 and '"concurrency": 4' in out
+    code, out, _ = run(capsys, "--data-dir", d, "config",
+                       "download.concurrency", "abc")
+    assert code == 2 and "需要整数" in out
+    code, out, _ = run(capsys, "--data-dir", d, "config", "download.nope", "1")
+    assert code == 2 and "没有这个配置项" in out
+    code, out, _ = run(capsys, "--data-dir", d, "config", "audio_format")
+    assert code == 2 and "用法" in out
+    code, out, _ = run(capsys, "--data-dir", d, "config", "audio_format", "mp3")
+    assert code == 2 and "节.键" in out
+    # 配置未被非法修改
+    saved = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+    assert saved["download"]["audio_format"] == "m4a"
+    assert saved["download"]["concurrency"] == 4 and saved["download"]["audio_only"] is True
+
+
+def test_add_audio_only_message_reflects_audio_format(monkeypatch, capsys, data_dir):
+    monkeypatch.setattr(cli, "make_client", lambda paths: (_ for _ in ()).throw(
+        AssertionError("--no-fetch 不应联网")))
+    d = str(data_dir)
+    (data_dir / "config.json").write_text(
+        json.dumps({"download": {"audio_format": "mp3"}}), encoding="utf-8")
+    code, out, _ = run(capsys, "--data-dir", d, "add", "space.bilibili.com/9",
+                       "--name", "mp3音频", "--audio-only", "--no-fetch")
+    assert code == 0
+    assert "音频模式：只下音频（.mp3）+ 封面，不下视频" in out
+    assert "download.audio_format" in out
+
+
+def test_version_numbers_in_sync():
+    """CLI 包、GUI 包、pyproject 三处版本号一致（GUI 窗口标题直接用包版本）。"""
+    from pathlib import Path
+    from bingpopo import __version__ as cli_ver
+    from bingpopo_gui import __version__ as gui_ver
+    root = Path(__file__).resolve().parents[1]
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert cli_ver == gui_ver
+    assert 'version = "%s"' % gui_ver in pyproject

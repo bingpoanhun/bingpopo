@@ -13,7 +13,10 @@
    成品按归档布局落盘（见 ``archive.py``），每期文件夹写 ``info.json``。
    追更项开了音频模式（``add --audio-only`` / ``mode <id> audio``，watches.audio_only=1）时
    只走音频：跳过视频流（不 pick_video、不下载视频、不 merge），``pick_audio`` 取最佳音频流
-   直接落盘 ``.m4a``，弹幕/字幕不抓、封面照下，``info.json`` 标注 ``mode=audio_only``。
+      直接落盘（``download.audio_format``：``m4a`` 默认原流直存 / ``mp3`` libmp3lame 320k /
+      ``flac`` 无损；扩展名按音轨 codecs 定：AAC→``.m4a``、FLAC→``.flac``、杜比 ec-3→``.m4a``；
+      原流已是 FLAC 时 m4a/flac 都直接落 ``.flac`` 不重编码），弹幕/字幕不抓、封面照下，
+      ``info.json`` 标注 ``mode=audio_only`` 与 ``stream.audio.codec/format``。
 3. 通知 + 索引：有新完成 / 新 deleted 且配置了 webhook 时 POST 一次汇总 JSON；
    对账本有变化的 watch 重写其根目录的 ``索引.md``。
 """
@@ -34,10 +37,16 @@ from .core import (
     BiliError,
     LoginRequired,
     RateLimited,
+    audio_codec_kind,
+    audio_ext_for,
+    audio_needs_transcode,
+    audio_out_format,
     fmt_template,
+    normalize_audio_format,
     pick_audio,
     pick_video,
     sanitize_filename,
+    transcode_audio,
 )
 from .store import now_iso
 from .watchlist import fetch_all_fav_items, is_pending_baseline
@@ -411,8 +420,11 @@ class Scheduler:
 
         成功后在成品所在目录写/更新 ``info.json`` 元数据快照（弹幕/字幕/封面也落在这里）。
 
-        音频模式（``watch["audio_only"]``）：只下音频流（``pick_audio`` → 直接落盘 ``.m4a``），
-        不取视频流、不 merge；弹幕/字幕不抓，封面照下；``info.json`` 写 ``mode=audio_only``。
+        音频模式（``watch["audio_only"]``）：不取视频流、不 merge；弹幕/字幕不抓，封面照下；
+        ``info.json`` 写 ``mode=audio_only`` 与 ``stream.audio.codec/format``。输出格式看
+        ``download.audio_format``（m4a 默认原流直存 / mp3 libmp3lame 320k / flac 无损），
+        扩展名按音轨 codecs 定：AAC→``.m4a``、FLAC→``.flac``、杜比 ec-3→``.m4a``；
+        原流已是 FLAC（Hi-Res 无损）时 m4a / flac 档都直接落 ``.flac`` 不重编码。
         """
         cfg = self._dl_cfg()
         bvid = item["bvid"]
@@ -435,22 +447,51 @@ class Scheduler:
         stream_info = {}
 
         if audio_only:
+            fmt = normalize_audio_format(cfg.get("audio_format"))
             audio = pick_audio(streams, want_id=int(cfg.get("audio_quality") or 0))
             if audio and audio.get("url"):
-                # DASH 音频流（fMP4）原样直存 .m4a：不重编码、不需要 ffmpeg、不 merge
-                log.info("音频模式 [%s] %s P%s：只下音频流（id=%s），跳过视频流",
-                         watch["name"], bvid, page, audio.get("id"))
-                self.client.download_file(audio["url"], str(out_path), threads=threads,
-                                          referer=referer)
-                stream_info = self._stream_info(None, audio)
+                codecs = audio.get("codecs") or ""
+                # 扩展名按音轨 codecs 定（FLAC / 杜比音轨可能不在默认扩展名上）
+                out_path = self.output_path(
+                    watch, item, audio_ext=audio_ext_for(codecs, fmt))
+                if out_path.is_file() and out_path.stat().st_size > 0:
+                    # 断点续跑：成品已在（例如 Hi-Res 音轨落成 .flac）直接复用
+                    extras = self._extras(item, cid, out_path, audio_only=True)
+                    self._write_info(watch, item, cid, out_path, extras=extras, mode=mode)
+                    return str(out_path)
+                log.info("音频模式 [%s] %s P%s：只下音频流（id=%s codecs=%s → %s），跳过视频流",
+                         watch["name"], bvid, page, audio.get("id"), codecs or "-",
+                         out_path.name)
+                if audio_needs_transcode(codecs, fmt):
+                    # 需要换格式（mp3 / flac）：先下原始音频流到临时文件，再 ffmpeg 转换
+                    raw_tmp = str(out_path) + ".src.m4s"
+                    self.client.download_file(audio["url"], raw_tmp, threads=threads,
+                                              referer=referer)
+                    ok, msg = transcode_audio(raw_tmp, str(out_path), fmt)
+                    try:
+                        if os.path.isfile(raw_tmp):
+                            os.remove(raw_tmp)
+                    except OSError as e:
+                        log.debug("清理临时流文件失败 %s: %s", raw_tmp, e)
+                    if not ok:
+                        raise BiliError(msg)
+                else:
+                    # 原流直存（AAC / ec-3 → .m4a，FLAC → .flac）：不重编码、不改码率
+                    self.client.download_file(audio["url"], str(out_path), threads=threads,
+                                              referer=referer)
+                stream_info = self._stream_info(None, audio, audio_format=fmt)
             elif streams.get("durl"):
-                # 老视频只有合成流（durl）：整段下到临时文件，再用 ffmpeg 只抽音轨（-c copy，不重编码）
-                log.info("音频模式 [%s] %s P%s：无 DASH 音频流，从合成流抽取音轨",
-                         watch["name"], bvid, page)
+                # 老视频只有合成流（durl）：整段下到临时文件，再只抽音轨
+                # （m4a 档 -c copy 不重编码；mp3 / flac 档按 audio_format 转码）
+                log.info("音频模式 [%s] %s P%s：无 DASH 音频流，从合成流抽取音轨（%s）",
+                         watch["name"], bvid, page, fmt)
                 durl_tmp = str(out_path) + ".durl.mp4"
                 self.client.download_file(streams["durl"], durl_tmp, threads=threads,
                                           referer=referer)
-                ok, msg = BiliClient.merge(None, durl_tmp, str(out_path), container="mp4")
+                if fmt in ("mp3", "flac"):
+                    ok, msg = transcode_audio(durl_tmp, str(out_path), fmt)
+                else:
+                    ok, msg = BiliClient.merge(None, durl_tmp, str(out_path), container="mp4")
                 try:
                     if os.path.isfile(durl_tmp):
                         os.remove(durl_tmp)
@@ -498,8 +539,12 @@ class Scheduler:
         return str(out_path)
 
     @staticmethod
-    def _stream_info(video, audio):
-        """整理写入 info.json 的选流信息（只保留能拿到的字段）。"""
+    def _stream_info(video, audio, audio_format=None):
+        """整理写入 info.json 的选流信息（只保留能拿到的字段）。
+
+        ``audio_format`` 非 None（音频模式）时给 ``stream.audio`` 额外写
+        ``codec``（aac / flac / ec-3）与 ``format``（最终落盘格式 m4a / flac / mp3）。
+        """
         info = {}
         if video:
             vs = {}
@@ -515,6 +560,10 @@ class Scheduler:
             for k in ("id", "bandwidth", "codecs"):
                 if audio.get(k):
                     au[k] = audio.get(k)
+            if audio_format is not None:
+                codecs = audio.get("codecs") or ""
+                au["codec"] = audio_codec_kind(codecs)
+                au["format"] = audio_out_format(codecs, audio_format)
             if au:
                 info["audio"] = au
         return info
@@ -551,14 +600,16 @@ class Scheduler:
             "cid": item.get("cid") or "",
         }
 
-    def output_path(self, watch, item) -> Path:
+    def output_path(self, watch, item, audio_ext=None) -> Path:
         """按归档模板计算成品路径。
 
         ``<下载根>/<watch 名>/<download.template>/<download.filename 或自动命名>``
 
         * 默认 template：``{year}-{month}/{year}-{month}-{day} {title} [{bvid}]``
         * filename 留空时自动：单P ``{title}``；多P ``P{p:02d} {part}``
-        * 扩展名：普通追更项 ``.mp4`` / ``.mkv``（跟 download.container）；音频模式固定 ``.m4a``
+        * 扩展名：普通追更项 ``.mp4`` / ``.mkv``（跟 download.container）；
+          音频模式按 ``download.audio_format`` 默认 ``.m4a`` / ``.mp3`` / ``.flac``，
+          指定 ``audio_ext`` 时用它（下载时按音轨 codecs 定：AAC→.m4a、FLAC→.flac、ec-3→.m4a）
         """
         cfg = self._dl_cfg()
         root = archive.watch_root(self.download_root(), watch)
@@ -588,12 +639,14 @@ class Scheduler:
         fname = fmt_template(fname_tpl, ctx)
         fname = sanitize_filename(str(fname).replace("/", "_").replace("\\", "_"), 120)
         if watch.get("audio_only"):
-            # 音频模式固定 .m4a：模板里写成视频扩展名（{title}.mp4 之类）也换成 .m4a
+            # 音频模式扩展名：默认按 download.audio_format（.m4a/.mp3/.flac），
+            # 下载时按音轨 codecs 传入 audio_ext；模板里写成视频/音频扩展名都换成目标扩展名
+            ext = audio_ext or audio_ext_for("", cfg.get("audio_format"))
             base, tail = os.path.splitext(fname)
-            if tail.lower() in (".mp4", ".mkv", ".m4a", ".m4s"):
-                fname = base + ".m4a"
+            if tail.lower() in (".mp4", ".mkv", ".m4a", ".m4s", ".mp3", ".flac"):
+                fname = base + ext
             else:
-                fname += ".m4a"
+                fname += ext
         else:
             ext = ".mkv" if str(cfg.get("container") or "mp4").lower() == "mkv" else ".mp4"
             if not fname.lower().endswith((".mp4", ".mkv")):

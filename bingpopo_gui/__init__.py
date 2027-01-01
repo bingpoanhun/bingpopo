@@ -9,4 +9,4 @@
 可选依赖见 ``pyproject.toml`` 的 ``[gui]`` extra。
 """
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"

@@ -11,8 +11,10 @@
             ├── info.json                        # 该期元数据快照（多P时每页信息在 pages 数组）
             └── ....danmaku.xml / .srt / .cover.jpg
 
-音频模式（watch 的 ``audio_only=1``）目录结构相同，成品换成 ``.m4a``（只下音频流），
-弹幕/字幕不抓，封面照下，``info.json`` 里带 ``"mode": "audio_only"``。
+音频模式（watch 的 ``audio_only=1``）目录结构相同，成品为音频文件（默认 ``.m4a``；按
+``download.audio_format`` 可输出 mp3 / flac，按音轨 codecs 定扩展名：AAC→``.m4a``、
+FLAC→``.flac``、杜比 ec-3→``.m4a``），弹幕/字幕不抓，封面照下，``info.json`` 里带
+``"mode": "audio_only"`` 与 ``stream.audio.codec/format``。
 """
 from __future__ import annotations
 
@@ -233,7 +235,7 @@ def build_index_markdown(watch, items, now=None) -> str:
         "- 启用：%s" % ("是" if watch.get("enabled", 1) else "否"),
     ]
     if watch.get("audio_only"):
-        lines.append("- 模式：仅音频（只下音频 .m4a + 封面，不下视频）")
+        lines.append("- 模式：仅音频（只下音频 + 封面，不下视频）")
     lines += [
         "- 更新时间：%s" % (now or now_iso()),
         "- 条目：%d（已下 %d / 待下 %d / 失败 %d / 已消失 %d）" % (

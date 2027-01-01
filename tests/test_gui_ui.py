@@ -1267,5 +1267,50 @@ class FluentUiRegressionTests(unittest.TestCase):
 
 
 
+    def test_archive_page_audio_format_combo(self):
+        import json
+        from bingpopo_gui import archive_page as ap
+        base = tempfile.mkdtemp(prefix='arch_fmt_', dir=TEST_DATA)
+        page = app_module.ArchivePage(self.window, data_dir=base,
+                                      cookies_path=os.path.join(base, 'cookies.json'))
+        try:
+            labels = [page.cb_audio_format.itemText(i)
+                      for i in range(page.cb_audio_format.count())]
+            self.assertEqual(labels, [name for name, _ in ap.AUDIO_FORMAT_CHOICES])
+            self.assertEqual([k for _, k in ap.AUDIO_FORMAT_CHOICES], ['m4a', 'mp3', 'flac'])
+            # 默认 m4a（旧配置没有 audio_format 也能读成默认）
+            self.assertEqual(page.audio_format(), 'm4a')
+            self.assertEqual(page.cb_audio_format.currentText(), 'm4a（原流直存）')
+
+            # 切到 mp3 → 写进 config.json
+            page.cb_audio_format.setCurrentIndex(1)
+            self.assertEqual(page.audio_format(), 'mp3')
+            saved = json.loads(page.service.paths.config.read_text(encoding='utf-8'))
+            self.assertEqual(saved['download']['audio_format'], 'mp3')
+            self.assertEqual(page.service.reload_config()['download']['audio_format'], 'mp3')
+            self.assertIn('mp3', page.status_label.text())
+
+            # 新品选择 flac → 写盘；重开页面按配置回显
+            page.cb_audio_format.setCurrentIndex(2)
+            saved = json.loads(page.service.paths.config.read_text(encoding='utf-8'))
+            self.assertEqual(saved['download']['audio_format'], 'flac')
+            page.shutdown()
+            page.deleteLater()
+            page = None
+            page2 = app_module.ArchivePage(self.window, data_dir=base,
+                                           cookies_path=os.path.join(base, 'cookies.json'))
+            try:
+                self.assertEqual(page2.audio_format(), 'flac')
+                self.assertEqual(page2.cb_audio_format.currentText(), 'flac（无损）')
+            finally:
+                page2.shutdown()
+                page2.deleteLater()
+        finally:
+            if page is not None:
+                page.shutdown()
+                page.deleteLater()
+
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

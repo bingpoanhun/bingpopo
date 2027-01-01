@@ -779,11 +779,12 @@ def test_audio_only_download_skips_video_and_merge(store, cfg, data_dir, monkeyp
     assert Path(stem + ".cover.jpg").is_file()
     assert not Path(stem + ".danmaku.xml").exists() and not Path(stem + ".srt").exists()
 
-    # info.json：mode=audio_only + 只有 audio 流信息 + 文件名 .m4a
+    # info.json：mode=audio_only + 只有 audio 流信息（含 codec/format）+ 文件名 .m4a
     info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
     assert info["mode"] == "audio_only"
     assert info["file"] == "标题.m4a"
-    assert info["stream"] == {"audio": {"id": 30280, "bandwidth": 30}}
+    assert info["stream"] == {"audio": {"id": 30280, "bandwidth": 30,
+                                         "codec": "aac", "format": "m4a"}}
     assert "video" not in info["stream"]
     assert info["extras"] == {"cover": "标题.cover.jpg"}
     assert info["pages"][0]["mode"] == "audio_only"
@@ -798,7 +799,8 @@ def test_audio_only_download_skips_video_and_merge(store, cfg, data_dir, monkeyp
     assert store.get_item(iid)["file_path"] == out
     info2 = json.loads((folder / "info.json").read_text(encoding="utf-8"))
     assert info2["mode"] == "audio_only"
-    assert info2["stream"] == {"audio": {"id": 30280, "bandwidth": 30}}  # 复用时保留选流信息
+    assert info2["stream"] == {"audio": {"id": 30280, "bandwidth": 30,
+                                        "codec": "aac", "format": "m4a"}}  # 复用时保留选流信息
     index_text = (data_dir / "downloads" / "测试UP" / "索引.md").read_text(encoding="utf-8")
     assert "模式：仅音频" in index_text
     assert "| 标题 | BV1AAAAAAAA1 | 已下 |" in index_text
@@ -847,7 +849,9 @@ def test_audio_only_multipart_each_page_m4a_and_info(store, cfg, data_dir, monke
     assert info["mode"] == "audio_only"
     assert [p["file"] for p in info["pages"]] == ["P01 第一段.m4a", "P02 第二段.m4a"]
     assert [p["mode"] for p in info["pages"]] == ["audio_only", "audio_only"]
-    assert all(p["stream"] == {"audio": {"id": 30280, "bandwidth": 30}} for p in info["pages"])
+    assert all(p["stream"] == {"audio": {"id": 30280, "bandwidth": 30,
+                                         "codec": "aac", "format": "m4a"}}
+               for p in info["pages"])
     assert [p["extras"] for p in info["pages"]] == [
         {"cover": "P01 第一段.cover.jpg"}, {"cover": "P02 第二段.cover.jpg"}]
     # 每 P 自己的封面，不抓弹幕/字幕
@@ -1088,3 +1092,222 @@ def test_multipart_download_merges_info_pages(store, cfg, data_dir, monkeypatch)
     assert info["pages"][1]["url"].endswith("?p=2")
     assert info["pages"][1]["part"] == "第二段"
     assert info["pages"][1]["duration"] == 40
+
+
+# --------------------------------------------------------------------------
+# 音频模式：多音频格式（m4a 默认 / mp3 / flac）与按 codec 定扩展名
+# --------------------------------------------------------------------------
+
+def _audio_client(audios):
+    """返回一个 StreamClient，audios 完全由测试指定（仍记录 get_streams 调用）。"""
+    c = StreamClient()
+    streams = {
+        "videos": [{"id": 80, "codec": "avc", "url": "http://v/80", "bandwidth": 1}],
+        "audios": audios, "durl": "", "duration": 60,
+    }
+
+    def get_streams(bvid=None, cid=None, **kw):
+        c.stream_calls.append((bvid, cid))
+        return streams
+
+    c.get_streams = get_streams
+    return c
+
+
+def _audio_item(store, title="标题"):
+    wid = store.add_watch("up", "1", "测试UP", audio_only=True)
+    watch = store.get_watch(wid)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=123, page=1, title=title,
+                         cover="http://c/x.jpg", pubdate=1700000000, duration=60)
+    return watch, iid
+
+
+def test_output_path_audio_format_sets_extension(store, cfg, data_dir):
+    sched = Scheduler(store, cfg, client=FakeClient(), data_dir=data_dir)
+    wid = store.add_watch("up", "1", "音频UP", audio_only=True)
+    wa = store.get_watch(wid)
+    folder = _archive_dir(data_dir, "音频UP", "标题", "BV1AAAAAAAA1", 1700000000)
+
+    # 默认 audio_format=m4a：与旧版一致
+    assert sched.output_path(wa, _item(title="标题")) == folder / "标题.m4a"
+    # mp3 / flac 档：默认扩展名跟着换，模板里写的视频扩展名也一起换
+    cfg["download"]["audio_format"] = "mp3"
+    assert sched.output_path(wa, _item(title="标题")) == folder / "标题.mp3"
+    cfg["download"]["filename"] = "{title}.mp4"
+    assert sched.output_path(wa, _item(title="标题")).name == "标题.mp3"
+    cfg["download"]["filename"] = ""
+    cfg["download"]["audio_format"] = "flac"
+    assert sched.output_path(wa, _item(title="标题")).name == "标题.flac"
+    # 下载时按音轨 codecs 显式传 audio_ext 优先于配置（如 m4a 档遇到 FLAC 音轨）
+    cfg["download"]["audio_format"] = "m4a"
+    assert sched.output_path(wa, _item(title="标题"), audio_ext=".flac").name == "标题.flac"
+    # 视频 watch 不受 audio_format 影响
+    wv = store.get_watch(store.add_watch("up", "2", "视频UP"))
+    cfg["download"]["audio_format"] = "mp3"
+    assert sched.output_path(wv, _item(title="标题")).name == "标题.mp4"
+
+
+def test_audio_only_hi_res_flac_stream_saves_flac_without_transcode(store, cfg, data_dir, monkeypatch):
+    """Hi-Res 无损音轨（codecs=flac）：m4a / flac 档都直接落 .flac，不调用转码。"""
+    watch, iid = _audio_item(store, "无损音频")
+    audios = [
+        {"id": 30280, "bandwidth": 30, "codecs": "mp4a.40.2", "url": "http://a/aac"},
+        {"id": 30251, "bandwidth": 200, "codecs": "flac", "url": "http://a/flac"},
+    ]
+    calls = []
+
+    def fail_transcode(*a, **k):
+        calls.append(a)
+        raise AssertionError("Hi-Res FLAC 原流不应重编码")
+
+    monkeypatch.setattr("bingpopo.scheduler.transcode_audio", fail_transcode)
+    for fmt in ("m4a", "flac"):
+        calls.clear()
+        client = _audio_client(audios)
+        cfg["download"]["audio_format"] = fmt
+        sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+        if fmt == "flac":
+            # 清掉上一轮成品，验证两个档位都真实走下载路径
+            for f in _archive_dir(data_dir, "测试UP", "无损音频", "BV1AAAAAAAA1", 1700000000).glob("无损音频.*"):
+                f.unlink()
+        out = sched.download_item(watch, store.get_item(iid))
+        folder = _archive_dir(data_dir, "测试UP", "无损音频", "BV1AAAAAAAA1", 1700000000)
+        assert Path(out) == folder / "无损音频.flac"
+        assert calls == []
+        # pick_audio 取最高码率 → 选的是 Hi-Res FLAC 那条
+        assert [u for u, _ in client.downloads] == ["http://a/flac"]
+        assert client.downloads[0][1] == out
+        info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+        assert info["file"] == "无损音频.flac"
+        assert info["stream"]["audio"]["id"] == 30251
+        assert info["stream"]["audio"]["codecs"] == "flac"
+        assert info["stream"]["audio"]["codec"] == "flac"
+        assert info["stream"]["audio"]["format"] == "flac"
+
+    # 复跑（成品 .flac 已存在）：默认 m4a 档先按 .m4a 找不到，取流后按 codecs 认出 .flac 已存在 → 复用
+    cfg["download"]["audio_format"] = "m4a"
+    client = _audio_client(audios)
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    out2 = sched.download_item(watch, store.get_item(iid))
+    assert Path(out2).name == "无损音频.flac"
+    assert client.downloads == []
+    assert client.stream_calls == [("BV1AAAAAAAA1", 123)]
+
+
+def test_audio_only_dolby_ec3_stream_saves_m4a(store, cfg, data_dir, monkeypatch):
+    """杜比音轨（ec-3）落 .m4a（MP4 容器合法），m4a 档原流直存；info 写 codec=ec-3。"""
+    watch, iid = _audio_item(store, "杜比音频")
+    audios = [
+        {"id": 30280, "bandwidth": 30, "codecs": "mp4a.40.2", "url": "http://a/aac"},
+        {"id": 30250, "bandwidth": 300, "codecs": "ec-3", "url": "http://a/dolby"},
+    ]
+    monkeypatch.setattr("bingpopo.scheduler.transcode_audio",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应转码")))
+    client = _audio_client(audios)
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    out = sched.download_item(watch, store.get_item(iid))
+    folder = _archive_dir(data_dir, "测试UP", "杜比音频", "BV1AAAAAAAA1", 1700000000)
+    assert Path(out) == folder / "杜比音频.m4a"
+    assert [u for u, _ in client.downloads] == ["http://a/dolby"]
+    info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert info["stream"]["audio"] == {"id": 30250, "bandwidth": 300, "codecs": "ec-3",
+                                       "codec": "ec-3", "format": "m4a"}
+
+
+def test_audio_only_mp3_format_downloads_raw_then_transcodes(store, cfg, data_dir, monkeypatch):
+    """audio_format=mp3：原流先下到临时文件，ffmpeg 转 320k mp3，临时文件清理。"""
+    watch, iid = _audio_item(store, "转mp3")
+    cfg["download"]["audio_format"] = "mp3"
+    audios = [{"id": 30280, "bandwidth": 30, "codecs": "mp4a.40.2", "url": "http://a/aac"}]
+    client = _audio_client(audios)
+    calls = []
+
+    def fake_transcode(src, out_path, fmt):
+        calls.append((src, out_path, fmt, Path(src).read_bytes()))
+        Path(out_path).write_bytes(b"mp3-encoded")
+        return True, "ok"
+
+    monkeypatch.setattr("bingpopo.scheduler.transcode_audio", fake_transcode)
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    out = sched.download_item(watch, store.get_item(iid))
+    folder = _archive_dir(data_dir, "测试UP", "转mp3", "BV1AAAAAAAA1", 1700000000)
+    assert Path(out) == folder / "转mp3.mp3"
+    assert len(calls) == 1
+    src, dst, fmt, raw = calls[0]
+    assert fmt == "mp3" and dst == out and src == out + ".src.m4s"
+    assert raw == b"data:http://a/aac"          # 下载的是原始音频流
+    assert Path(out).read_bytes() == b"mp3-encoded"
+    assert not Path(src).exists()               # 临时流清理
+    info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+    assert info["file"] == "转mp3.mp3"
+    assert info["stream"]["audio"]["codec"] == "aac"
+    assert info["stream"]["audio"]["format"] == "mp3"
+    # 成品已在 → 复跑直接复用（.mp3 扩展名与 audio_format 一致）
+    n_dl = len(client.downloads)
+    out2 = sched.download_item(watch, store.get_item(iid))
+    assert out2 == out and len(client.downloads) == n_dl
+
+
+def test_audio_only_flac_format_from_aac_transcodes(store, cfg, data_dir, monkeypatch):
+    """audio_format=flac + AAC 原流：需要转成无损 flac，落 .flac。"""
+    watch, iid = _audio_item(store, "转flac")
+    cfg["download"]["audio_format"] = "flac"
+    audios = [{"id": 30280, "bandwidth": 30, "codecs": "mp4a.40.2", "url": "http://a/aac"}]
+    client = _audio_client(audios)
+    calls = []
+
+    def fake_transcode(src, out_path, fmt):
+        calls.append((Path(src).read_bytes(), fmt))
+        Path(out_path).write_bytes(b"flac-encoded")
+        return True, "ok"
+
+    monkeypatch.setattr("bingpopo.scheduler.transcode_audio", fake_transcode)
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    out = sched.download_item(watch, store.get_item(iid))
+    assert Path(out).name == "转flac.flac"
+    assert calls == [(b"data:http://a/aac", "flac")]
+    info = json.loads((Path(out).parent / "info.json").read_text(encoding="utf-8"))
+    assert info["stream"]["audio"]["codec"] == "aac"
+    assert info["stream"]["audio"]["format"] == "flac"
+
+
+def test_audio_only_transcode_failure_raises_and_cleans_temp(store, cfg, data_dir, monkeypatch):
+    watch, iid = _audio_item(store, "转码失败")
+    cfg["download"]["audio_format"] = "mp3"
+    client = _audio_client([{"id": 30280, "bandwidth": 30, "codecs": "mp4a.40.2",
+                             "url": "http://a/aac"}])
+    monkeypatch.setattr("bingpopo.scheduler.transcode_audio",
+                        lambda src, out, fmt: (False, "转码失败：boom"))
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    with pytest.raises(BiliError) as ei:
+        sched.download_item(watch, store.get_item(iid))
+    assert "转码失败" in str(ei.value)
+    folder = _archive_dir(data_dir, "测试UP", "转码失败", "BV1AAAAAAAA1", 1700000000)
+    assert not (folder / "转码失败.mp3").exists()
+    assert not (folder / "转码失败.mp3.src.m4s").exists()
+
+
+def test_audio_only_durl_fallback_transcodes_to_mp3(store, cfg, data_dir, monkeypatch):
+    """老视频 durl 回退 + audio_format=mp3：抽音轨后转 mp3，落 .mp3。"""
+    wid = store.add_watch("up", "1", "测试UP", audio_only=True)
+    watch = store.get_watch(wid)
+    iid = store.add_item(wid, "BV1AAAAAAAA1", cid=123, page=1, title="老视频")
+    cfg["download"]["audio_format"] = "mp3"
+    client = _audio_client([])
+    client.get_streams = lambda bvid=None, cid=None, **kw: {
+        "videos": [], "audios": [], "durl": "http://durl/mp4", "duration": 10,
+    }
+    calls = []
+
+    def fake_transcode(src, out_path, fmt):
+        calls.append((Path(src).read_bytes(), out_path, fmt))
+        Path(out_path).write_bytes(b"mp3-from-durl")
+        return True, "ok"
+
+    monkeypatch.setattr("bingpopo.scheduler.transcode_audio", fake_transcode)
+    sched = Scheduler(store, cfg, client=client, data_dir=data_dir)
+    out = sched.download_item(watch, store.get_item(iid))
+    assert out.endswith("老视频.mp3") and Path(out).read_bytes() == b"mp3-from-durl"
+    assert calls == [(b"data:http://durl/mp4", out, "mp3")]
+    assert [u for u, _ in client.downloads] == ["http://durl/mp4"]
+    assert not Path(out + ".durl.mp4").exists()
