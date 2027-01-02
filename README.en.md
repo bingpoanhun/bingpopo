@@ -4,6 +4,7 @@
 
 [简体中文](README.md) | English
 
+[![CI](https://github.com/bingpoanhun/bingpopo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bingpoanhun/bingpopo/actions/workflows/ci.yml)
 ![release](https://img.shields.io/github/v/release/bingpoanhun/bingpopo?label=release)
 ![stars](https://img.shields.io/github/stars/bingpoanhun/bingpopo)
 ![version](https://img.shields.io/badge/version-1.5.0-58a6ff)
@@ -12,6 +13,12 @@
 ![python](https://img.shields.io/badge/python-%3E%3D3.10-3776ab)
 
 A command-line watch-and-archive tool (`bingpopo`) for Bilibili creator pages and favorites folders, plus a desktop downloader (`bingpopo_gui`) in the same repo. Give it a creator or favorites URL and it scans on an interval; new uploads and new favorites are downloaded automatically. If an item in a favorites folder is deleted, the local file stays and the index marks it as gone.
+
+## Who it's for
+
+- **Following creators and keeping a local backup**: add a creator's space link to the watchlist and every new upload is downloaded automatically under `downloads/<watch name>/<YYYY-MM>/`, with video, danmaku, subtitles and cover per your selection—no more checking the page by hand.
+- **Favorites folders that keep growing, and links that may go dead**: add a public favorites folder to the watchlist; new favorites are scanned and downloaded each round, and if an item is deleted the local file stays while `索引.md` and the database mark it as gone, so you can see what is missing.
+- **ASMR only, without the video**: switch to audio mode in the Parse page or CLI to download only audio and cover (m4a passthrough, or mp3 320k / flac), skipping video, danmaku and subtitles; an hour of audio takes tens of MB instead of the whole video.
 
 ## Screenshots
 

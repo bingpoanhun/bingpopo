@@ -4,6 +4,7 @@
 
 简体中文 | [English](README.en.md)
 
+[![CI](https://github.com/bingpoanhun/bingpopo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bingpoanhun/bingpopo/actions/workflows/ci.yml)
 ![release](https://img.shields.io/github/v/release/bingpoanhun/bingpopo?label=release)
 ![stars](https://img.shields.io/github/stars/bingpoanhun/bingpopo)
 ![version](https://img.shields.io/badge/version-1.5.0-58a6ff)
@@ -12,6 +13,12 @@
 ![python](https://img.shields.io/badge/python-%3E%3D3.10-3776ab)
 
 B 站 UP 主空间与收藏夹的命令行追更归档器（`bingpopo`），附带同仓库的桌面下载器（`bingpopo_gui`）。你给它一个 UP 主或收藏夹链接，它按间隔去扫，有新投稿、新收藏就自动下载；收藏夹里某条内容被删了，本地文件仍然保留，索引里标为已消失。
+
+## 谁适合用
+
+- **追更 UP 主，想留一份本地备份**：把 UP 主空间链接加进追更，之后每有新投稿就自动下载到 `downloads/<追更名>/<YYYY-MM>/`，视频、弹幕、字幕、封面按你的勾选一起存档，不用每次手动翻主页。
+- **收藏夹越存越多，怕哪天点开变成「已失效」**：把公开收藏夹加进追更，每轮扫一遍新收藏并下载；哪条被删了，本地文件还在，`索引.md` 和数据库里会标成已消失，能看出缺的是哪条。
+- **只想听 ASMR，不想下整段视频**：解析页或命令行切到音频模式，只下音频和封面（m4a 原流直存，也可转 mp3 320k 或 flac），跳过视频流、弹幕和字幕，一个小时的音频只占几十 MB。
 
 ## 界面
 
