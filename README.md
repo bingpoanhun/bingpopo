@@ -2,6 +2,10 @@
 
 # 冰魄魄方舟（Bingpopo Ark）
 
+简体中文 | [English](README.en.md)
+
+![release](https://img.shields.io/github/v/release/bingpoanhun/bingpopo?label=release)
+![stars](https://img.shields.io/github/stars/bingpoanhun/bingpopo)
 ![version](https://img.shields.io/badge/version-1.5.0-58a6ff)
 ![license](https://img.shields.io/badge/license-MIT-3da639)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6e7781)

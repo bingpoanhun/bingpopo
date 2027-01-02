@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 文档（命令行 / 桌面端 / 配置 / 归档 / 限制）
+    url: https://github.com/bingpoanhun/bingpopo/tree/main/docs
+    about: 安装、用法、配置字段和已知限制先看这里。
+  - name: 使用问题与讨论
+    url: https://github.com/bingpoanhun/bingpopo/discussions
+    about: 不确定是不是 Bug，或者想交流用法，请到 Discussions。

@@ -1,0 +1,68 @@
+name: 问题反馈 / Bug report
+description: 软件报错、下载失败、界面异常或结果不对
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请尽量写清楚复现步骤和报错原文，不要贴 Cookie、token 或带签名的链接。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 窗口标题或 `bingpopo --version` 显示的版本号
+      placeholder: v1.5.0
+    validations:
+      required: true
+  - type: dropdown
+    id: form
+    attributes:
+      label: 使用的是
+      options:
+        - 桌面版（Release 压缩包）
+        - 桌面版（源码运行）
+        - 命令行（pip 安装）
+        - 命令行（源码运行）
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 系统
+      placeholder: Windows 11 / macOS 15 / Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 做了什么操作，给了什么链接或参数
+      placeholder: |
+        1. 在「追更」页粘贴……
+        2. 点击……
+        3. 看到……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      placeholder: 应该……，实际……
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或报错原文
+      description: 终端输出、`logs/` 目录下的日志、或界面报错文字（记得删掉 Cookie / token）
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 已查看 [限制与免责](https://github.com/bingpoanhun/bingpopo/blob/main/docs/LIMITS.md)，确认不是已知限制
+          required: true
+        - label: 反馈内容已去掉 Cookie、token 等私密信息
+          required: true

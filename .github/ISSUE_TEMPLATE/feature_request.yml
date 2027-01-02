@@ -1,0 +1,42 @@
+name: 功能建议 / Feature request
+description: 想要的新功能、改进或使用上的不方便
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先说说你想解决什么问题，比直接给方案更有帮助。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 遇到的问题 / 场景
+      description: 现在哪里用起来不顺手，或者缺什么能力
+      placeholder: 例如：追更列表长了以后，找不到某个条目放在哪个月份……
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望的用法
+      description: 你希望怎么操作、看到什么结果；有类似软件的做法也可以写
+  - type: dropdown
+    id: part
+    attributes:
+      label: 相关模块
+      options:
+        - 命令行
+        - 桌面端
+        - 追更 / 归档
+        - 配置 / 通知
+        - 文档
+        - 不确定
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 已查看 [限制与免责](https://github.com/bingpoanhun/bingpopo/blob/main/docs/LIMITS.md)，确认不是明确不做的功能
+          required: true
